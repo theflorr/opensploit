@@ -279,7 +279,7 @@ ClientsModal, SettingsModal, DiagnosticsModal, ConfirmModal, StorageModal {
     align: center middle;
     background: #050403 70%;
 }
-ProviderPicker > Vertical, ModelPicker > Vertical, SessionModal > Vertical,
+SessionModal > Vertical,
 ScriptModal > Vertical, PromptModal > Vertical, ClientsModal > Vertical,
 SettingsModal > Vertical, DiagnosticsModal > Vertical, ConfirmModal > Vertical,
 StorageModal > Vertical {
@@ -290,6 +290,148 @@ StorageModal > Vertical {
     border: round #2A2320;
     background: #100E0C;
     padding: 1 2;
+}
+ProviderPicker > Vertical {
+    width: 95%;
+    max-width: 114;
+    height: 86%;
+    max-height: 86%;
+    border: round #382E27;
+    background: #100E0C;
+    padding: 1 2;
+}
+ModelPicker > Vertical {
+    width: 90%;
+    max-width: 92;
+    height: 82%;
+    max-height: 82%;
+    border: round #382E27;
+    background: #100E0C;
+    padding: 1 2;
+}
+#provider-topbar {
+    height: 3;
+    border-bottom: solid #201C18;
+    margin-bottom: 0;
+    align-vertical: middle;
+}
+#provider-main-title {
+    width: auto;
+    margin-right: 2;
+}
+#provider-main-subtitle {
+    width: 1fr;
+    color: #6B645C;
+}
+#provider-split {
+    height: 1fr;
+    margin-top: 1;
+}
+#provider-sidebar {
+    width: 38;
+    height: 1fr;
+    border-right: solid #201C18;
+    padding-right: 1;
+}
+#provider-details {
+    width: 1fr;
+    height: 1fr;
+    padding-left: 2;
+    padding-right: 1;
+}
+#detail-title {
+    margin-top: 0;
+    margin-bottom: 0;
+}
+#detail-badges {
+    margin-top: 0;
+    margin-bottom: 1;
+}
+#detail-desc {
+    margin-bottom: 1;
+}
+.detail-section-title {
+    color: #D08A47;
+    text-style: bold;
+    margin-top: 1;
+    margin-bottom: 0;
+    border-top: solid #1C1814;
+    padding-top: 0;
+}
+.detail-field-row {
+    height: 3;
+    margin-top: 0;
+    margin-bottom: 1;
+    align-vertical: middle;
+}
+.detail-field-row .modal-input {
+    width: 1fr;
+    margin-right: 1;
+}
+.modal-input {
+    dock: none;
+    height: 3;
+    background: #14110F;
+    border: round #2A231E;
+    color: #E8E2D9;
+    padding: 0 1;
+}
+.modal-input:focus {
+    border: round #D08A47;
+    background: #1A1612;
+}
+.ui-btn {
+    min-width: 10;
+    height: 3;
+    padding: 0 1;
+    margin-right: 1;
+    background: #171412;
+    color: #B5ACA0;
+    border: round #2D251F;
+}
+.ui-btn:hover {
+    background: #241D17;
+    border: round #D08A47;
+    color: #FFF;
+}
+.ui-btn:focus {
+    background: #282018;
+    border: round #D08A47;
+}
+.ui-btn.-primary {
+    background: #3B2412;
+    border: round #D08A47;
+    color: #EBB67B;
+    text-style: bold;
+}
+.ui-btn.-primary:hover {
+    background: #4E3018;
+    color: #FFF;
+}
+.ui-btn.-success {
+    background: #192617;
+    border: round #487842;
+    color: #A8B5A0;
+}
+.ui-btn.-danger {
+    background: #2A1513;
+    border: round #883028;
+    color: #E87A6C;
+}
+#provider-footer-bar, #model-footer-bar {
+    height: 3;
+    margin-top: 1;
+    border-top: solid #201C18;
+    padding-top: 0;
+    align-vertical: middle;
+}
+.footer-hints {
+    color: #5E574F;
+    width: 1fr;
+}
+#test-status-display {
+    width: 1fr;
+    padding-left: 1;
 }
 DiagnosticsModal > Vertical { height: 80%; max-width: 100; }
 #diagnostics-body { height: 1fr; }
@@ -342,48 +484,94 @@ class Toolbar(Horizontal):
 
 class ProviderPicker(ModalScreen[dict | None]):
 
-    BINDINGS = [Binding("ctrl+t", "test", "test", priority=True),
-                Binding("ctrl+k", "key", "key", priority=True),
-                Binding("ctrl+b", "base", "base", priority=True),
-                Binding("ctrl+x", "clear", "clear", priority=True),
-                Binding("ctrl+e", "toggle", "toggle", priority=True)]
-    TITLE = {"subscription": "SUBSCRIPTION", "api": "API", "local": "LOCAL"}
+    BINDINGS = [
+        Binding("escape", "close", "Close", priority=True),
+        Binding("ctrl+t", "test", "Test Connection"),
+        Binding("ctrl+k", "focus_key", "Edit Key"),
+        Binding("ctrl+b", "focus_url", "Edit URL"),
+        Binding("ctrl+e", "toggle", "Toggle Enable"),
+    ]
+    TITLE = {"subscription": "SUBSCRIPTION & CLI", "api": "API KEY PROVIDERS", "local": "LOCAL ENDPOINTS"}
 
     def __init__(self, providers: list[dict]) -> None:
         super().__init__()
-        self.providers = providers
+        self.providers = list(providers)
         self._rows: list[dict] = []
+        self._current: dict | None = None
+        self._filter_needle: str = ""
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            head = Text()
-            head.append("PROVIDER", style=f"bold {AMBER}")
-            head.append("   pick where the model comes from", style=INK_MUTED)
-            yield Static(head)
-            yield Input(placeholder="filter providers", id="provider-filter")
-            yield ListView(id="provider-list")
-            yield Static(Text("enter open · ctrl+k key · ctrl+b url · "
-                              "ctrl+e enable · ctrl+t test · ctrl+x clear key",
-                              style=INK_FAINT))
+            with Horizontal(id="provider-topbar"):
+                yield Static(Text("AI PROVIDERS & MODELS", style=f"bold {AMBER}"), id="provider-main-title")
+                yield Static(Text("Configure API keys, models & endpoints without guesswork", style=INK_MUTED), id="provider-main-subtitle")
+
+            with Horizontal(id="provider-split"):
+                with Vertical(id="provider-sidebar"):
+                    yield Input(placeholder="Search providers...", id="provider-filter", classes="modal-input")
+                    yield ListView(id="provider-list")
+
+                with VerticalScroll(id="provider-details"):
+                    yield Static("", id="detail-title")
+                    yield Static("", id="detail-badges")
+                    yield Static("", id="detail-desc")
+
+                    with Horizontal(classes="detail-field-row", id="row-provider-actions"):
+                        yield Button("★ Set as Active Provider", id="btn-set-active", classes="ui-btn -primary")
+                        yield Button("⏻ Toggle Enable", id="btn-toggle-enable", classes="ui-btn")
+
+                    yield Static("MODEL SELECTION", classes="detail-section-title")
+                    yield Static("", id="detail-model-display")
+                    with Horizontal(classes="detail-field-row"):
+                        yield Input(placeholder="Type custom model name...", id="input-model", classes="modal-input")
+                        yield Button("Apply", id="btn-apply-model", classes="ui-btn")
+                        yield Button("Browse Models...", id="btn-browse-models", classes="ui-btn -primary")
+
+                    yield Static("API KEY & CREDENTIALS", classes="detail-section-title", id="hdr-api-credentials")
+                    yield Static("", id="detail-key-status")
+                    with Horizontal(classes="detail-field-row", id="row-api-key"):
+                        yield Input(placeholder="Paste API key here...", password=True, id="input-api-key", classes="modal-input")
+                        yield Button("Save Key", id="btn-save-key", classes="ui-btn -success")
+                        yield Button("Clear Key", id="btn-clear-key", classes="ui-btn -danger")
+
+                    yield Static("BASE URL (ENDPOINT)", classes="detail-section-title", id="hdr-endpoint")
+                    with Horizontal(classes="detail-field-row", id="row-endpoint"):
+                        yield Input(placeholder="https://...", id="input-base-url", classes="modal-input")
+                        yield Button("Save URL", id="btn-save-url", classes="ui-btn")
+                        yield Button("Reset", id="btn-reset-url", classes="ui-btn")
+
+                    yield Static("CONNECTION & STATUS TEST", classes="detail-section-title")
+                    with Horizontal(classes="detail-field-row"):
+                        yield Button("⚡ Test Connection", id="btn-test-connection", classes="ui-btn -primary")
+                        yield Static("", id="test-status-display")
+
+            with Horizontal(id="provider-footer-bar"):
+                yield Static(Text("↑/↓ select provider · enter browse models · tab navigate · esc close", style=INK_FAINT), classes="footer-hints")
+                yield Button("Close", id="btn-close-modal", classes="ui-btn")
 
     def on_mount(self) -> None:
         self._fill("")
-        self.query_one("#provider-filter", Input).focus()
+        try:
+            self.query_one("#provider-filter", Input).focus()
+        except Exception:
+            pass
 
-    def _fill(self, needle: str) -> None:
-        needle = needle.lower()
+    def _fill(self, needle: str, keep_id: str | None = None) -> None:
+        self._filter_needle = needle
+        needle = needle.lower().strip()
         rows: list[dict] = []
         for group in ("subscription", "api", "local"):
             members = [row for row in self.providers if row.get("group") == group]
-            members.sort(key=lambda row: (not row.get("enabled"), row["label"].lower()))
+            members.sort(key=lambda row: (not row.get("active"), not row.get("enabled"), row["label"].lower()))
             if not members:
                 continue
-            if needle and not any(needle in row["label"].lower() or needle in row["id"]
-                                  for row in members):
+            if needle and not any(needle in row["label"].lower() or needle in row["id"].lower()
+                                  or needle in (row.get("model") or "").lower() for row in members):
                 continue
-            rows.append({"kind": "header", "label": self.TITLE[group]})
+            rows.append({"kind": "header", "label": self.TITLE.get(group, group.upper())})
             for row in members:
-                if needle and needle not in row["label"].lower() and needle not in row["id"]:
+                if needle and (needle not in row["label"].lower() and needle not in row["id"].lower()
+                              and needle not in (row.get("model") or "").lower()):
                     continue
                 if row.get("active"):
                     state = "active"
@@ -397,85 +585,433 @@ class ProviderPicker(ModalScreen[dict | None]):
                     state = "needs key"
                 else:
                     state = "off"
-                model = row.get("model") or "-"
                 rows.append({
                     "kind": "provider",
                     "id": row["id"],
-                    "label": f"{row['label']:<24} {model:<26} {state}",
+                    "provider": row,
                     "state": state,
                 })
         self._rows = rows
         view = self.query_one("#provider-list", ListView)
         view.clear()
-        for row in rows:
+        target_index = None
+        for index, row in enumerate(rows):
             if row["kind"] == "header":
-                view.append(ListItem(Static(Text(row["label"], style=f"bold {INK_FAINT}"))))
+                view.append(ListItem(Static(Text(row["label"], style=f"bold {AMBER}"))))
             else:
-                style = {"active": AMBER, "ready": GREEN}.get(row["state"], INK_MUTED)
-                view.append(ListItem(Static(Text(row["label"], style=style))))
-        view.index = self._first_provider() if rows else None
+                p = row["provider"]
+                state = row["state"]
+                item_text = Text()
+                if p.get("active"):
+                    item_text.append("● ", style=f"bold {AMBER}")
+                    item_text.append(f"{p['label']:<18}", style=f"bold {INK}")
+                    item_text.append(f" [ACTIVE]", style=f"bold {AMBER}")
+                else:
+                    bullet = "✓ " if p.get("enabled") and (p.get("has_key") or p.get("local") or p.get("detected")) else "○ "
+                    color = GREEN if state == "ready" else (YELLOW if state == "needs key" else INK_MUTED)
+                    item_text.append(bullet, style=color)
+                    item_text.append(f"{p['label']:<18}", style=INK)
+                    state_label = f" [{state.upper()}]"
+                    item_text.append(state_label, style=color)
 
-    def _first_provider(self) -> int:
+                view.append(ListItem(Static(item_text)))
+                if keep_id and row["id"] == keep_id:
+                    target_index = index
+                elif target_index is None and p.get("active"):
+                    target_index = index
+
+        if target_index is None:
+            target_index = self._first_provider_index()
+
+        if target_index is not None and 0 <= target_index < len(self._rows):
+            view.index = target_index
+            self._select_provider(self._rows[target_index]["provider"])
+        elif self._rows:
+            view.index = 0
+
+    def _first_provider_index(self) -> int:
         for index, row in enumerate(self._rows):
             if row["kind"] == "provider":
                 return index
         return 0
 
+    def _select_provider(self, p: dict) -> None:
+        self._current = p
+
+        title_text = Text()
+        title_text.append(p.get("label", p.get("id")), style=f"bold {INK}")
+        title_text.append(f"  ({p.get('id')})", style=INK_MUTED)
+        self.query_one("#detail-title", Static).update(title_text)
+
+        badges = Text()
+        if p.get("active"):
+            badges.append(" ● ACTIVE ", style=f"bold {AMBER} on #2C1B0C")
+            badges.append(" ")
+        else:
+            badges.append(" ○ INACTIVE ", style=f"{INK_MUTED} on #181512")
+            badges.append(" ")
+
+        if p.get("enabled"):
+            badges.append(" ✓ ENABLED ", style=f"bold {GREEN} on #142214")
+            badges.append(" ")
+        else:
+            badges.append(" ✕ DISABLED ", style=f"{RED} on #241412")
+            badges.append(" ")
+
+        kind = str(p.get("kind", ""))
+        group = str(p.get("group", ""))
+        badges.append(f" [{group.upper()} · {kind.upper()}] ", style=f"{INK_DIM} on #1B1714")
+        self.query_one("#detail-badges", Static).update(badges)
+
+        desc = p.get("note") or ""
+        docs = p.get("docs") or ""
+        desc_text = Text()
+        if desc:
+            desc_text.append(desc, style=INK_DIM)
+        if docs:
+            if desc:
+                desc_text.append(" · ", style=INK_MUTED)
+            desc_text.append(docs, style=f"underline {AMBER}")
+        self.query_one("#detail-desc", Static).update(desc_text)
+
+        btn_active = self.query_one("#btn-set-active", Button)
+        if p.get("active"):
+            btn_active.label = "✓ Current Active Provider"
+            btn_active.disabled = True
+        else:
+            btn_active.label = "★ Set as Active Provider"
+            btn_active.disabled = False
+
+        btn_enable = self.query_one("#btn-toggle-enable", Button)
+        btn_enable.label = "Disable Provider" if p.get("enabled") else "Enable Provider"
+
+        cur_model = p.get("model") or "(default)"
+        model_text = Text()
+        model_text.append("Current: ", style=INK_MUTED)
+        model_text.append(cur_model, style=f"bold {GREEN}")
+        self.query_one("#detail-model-display", Static).update(model_text)
+        self.query_one("#input-model", Input).value = p.get("model") or ""
+
+        is_cli = p.get("kind") == "cli"
+        is_local = bool(p.get("local"))
+        key_status = self.query_one("#detail-key-status", Static)
+        key_input = self.query_one("#input-api-key", Input)
+        key_save_btn = self.query_one("#btn-save-key", Button)
+        key_clear_btn = self.query_one("#btn-clear-key", Button)
+
+        if is_cli:
+            detected = p.get("detected")
+            if detected:
+                key_status.update(Text("✓ CLI tool is detected and authenticated via its local environment", style=GREEN))
+            else:
+                key_status.update(Text("⚠ CLI tool not found in PATH (install it to use)", style=RED))
+            key_input.disabled = True
+            key_save_btn.disabled = True
+            key_clear_btn.disabled = True
+        elif is_local:
+            key_status.update(Text("Local instance - no API key required", style=INK_MUTED))
+            key_input.disabled = True
+            key_save_btn.disabled = True
+            key_clear_btn.disabled = True
+        else:
+            key_input.disabled = False
+            key_save_btn.disabled = False
+            if p.get("has_key"):
+                key_status.update(Text("✓ API Key is saved and active", style=GREEN))
+                key_clear_btn.disabled = False
+            else:
+                key_status.update(Text("⚠ No API key configured (paste key below and click Save)", style=YELLOW))
+                key_clear_btn.disabled = True
+        key_input.value = ""
+
+        base_input = self.query_one("#input-base-url", Input)
+        base_input.value = p.get("base_url") or ""
+
+        self.query_one("#test-status-display", Static).update(Text("Ready to test connection", style=INK_FAINT))
+
     def on_input_changed(self, event: Input.Changed) -> None:
-        self._fill(event.value)
+        if event.input.id == "provider-filter":
+            self._fill(event.value, keep_id=self._current.get("id") if self._current else None)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        self._choose(self.query_one("#provider-list", ListView).index or 0)
+        input_id = event.input.id
+        if input_id == "provider-filter":
+            try:
+                self.query_one("#provider-list", ListView).focus()
+            except Exception:
+                pass
+        elif input_id == "input-model":
+            self._apply_model_input()
+        elif input_id == "input-api-key":
+            self._save_key_for_current()
+        elif input_id == "input-base-url":
+            self._save_url_for_current()
+
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        if event.item is None:
+            return
+        index = event.list_view.index
+        if index is not None and 0 <= index < len(self._rows):
+            row = self._rows[index]
+            if row["kind"] == "provider":
+                self._select_provider(row["provider"])
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.list_view.index
-        self._choose(index if index is not None else 0)
-
-    def _choose(self, index: int, action: str = "provider") -> None:
-        if not self._rows or index < 0 or index >= len(self._rows):
-            return
-        row = self._rows[index]
-        if row["kind"] != "provider":
-            index = next((i for i in range(index + 1, len(self._rows))
-                          if self._rows[i]["kind"] == "provider"), index)
+        if index is not None and 0 <= index < len(self._rows):
             row = self._rows[index]
-        if row["kind"] == "provider":
-            self.dismiss({"action": action, "id": row["id"]})
+            if row["kind"] == "provider":
+                self._select_provider(row["provider"])
+                self._open_model_picker()
 
-    def key_t(self) -> None:
-        self.action_test()
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id
+        if btn_id == "btn-set-active":
+            self._activate_current()
+        elif btn_id == "btn-toggle-enable":
+            self._toggle_enable_current()
+        elif btn_id == "btn-apply-model":
+            self._apply_model_input()
+        elif btn_id == "btn-browse-models":
+            self._open_model_picker()
+        elif btn_id == "btn-save-key":
+            self._save_key_for_current()
+        elif btn_id == "btn-clear-key":
+            self._clear_key_for_current()
+        elif btn_id == "btn-save-url":
+            self._save_url_for_current()
+        elif btn_id == "btn-reset-url":
+            self._reset_url_for_current()
+        elif btn_id == "btn-test-connection":
+            self._test_current_provider()
+        elif btn_id == "btn-close-modal":
+            self.dismiss(None)
 
-    def action_test(self) -> None:
-        index = self.query_one("#provider-list", ListView).index
-        self._choose(index if index is not None else 0, action="test")
+    def _test_current_provider(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+        status_widget = self.query_one("#test-status-display", Static)
+        status_widget.update(Text("⚡ Testing connection...", style=AMBER))
 
-    def _action(self, name: str) -> None:
-        index = self.query_one("#provider-list", ListView).index
-        self._choose(index if index is not None else 0, action=name)
+        def run_test() -> None:
+            try:
+                res = self.app.sidecar.call("providers.test", {"id": pid}, timeout=60) or {}
+                ok = bool(res.get("ok"))
+                detail = str(res.get("detail") or "")
+                if ok:
+                    msg = Text(f"✓ Connected: {detail}", style=GREEN)
+                else:
+                    msg = Text(f"✕ Failed: {detail}", style=RED)
+            except Exception as exc:
+                msg = Text(f"✕ Error: {exc}", style=RED)
 
-    def action_key(self) -> None:
-        self._action("key")
+            self.app.call_from_thread(lambda: status_widget.update(msg))
 
-    def action_base(self) -> None:
-        self._action("base")
+        self.run_worker(run_test, thread=True)
 
-    def action_clear(self) -> None:
-        self._action("clear")
+    def _save_key_for_current(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+        key = self.query_one("#input-api-key", Input).value.strip()
+        if not key:
+            self.app.notify("Please enter an API key", severity="warning", timeout=2)
+            return
 
-    def action_toggle(self) -> None:
-        self._action("toggle")
+        def run_save() -> None:
+            try:
+                res = self.app.sidecar.call("providers.set", {"id": pid, "api_key": key}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                self.app.call_from_thread(self.app.notify, "API key saved successfully!", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error saving key: {exc}", severity="error", timeout=3)
 
-    def key_escape(self) -> None:
+        self.run_worker(run_save, thread=True)
+
+    def _clear_key_for_current(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+
+        def run_clear() -> None:
+            try:
+                res = self.app.sidecar.call("providers.clear", {"id": pid}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                self.app.call_from_thread(self.app.notify, "API key removed", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error clearing key: {exc}", severity="error", timeout=3)
+
+        self.run_worker(run_clear, thread=True)
+
+    def _save_url_for_current(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+        url = self.query_one("#input-base-url", Input).value.strip()
+
+        def run_save() -> None:
+            try:
+                res = self.app.sidecar.call("providers.set", {"id": pid, "base_url": url or None}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                self.app.call_from_thread(self.app.notify, "Base URL updated", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error updating URL: {exc}", severity="error", timeout=3)
+
+        self.run_worker(run_save, thread=True)
+
+    def _reset_url_for_current(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+
+        def run_reset() -> None:
+            try:
+                res = self.app.sidecar.call("providers.set", {"id": pid, "base_url": None}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                self.app.call_from_thread(self.app.notify, "Base URL reset to default", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error resetting URL: {exc}", severity="error", timeout=3)
+
+        self.run_worker(run_reset, thread=True)
+
+    def _activate_current(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+
+        def run_activate() -> None:
+            try:
+                res = self.app.sidecar.call("providers.activate", {"id": pid}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                label = f"{self._current.get('label', pid)}: {self._current.get('model') or 'default'}"
+                self.app.call_from_thread(self.app.set_status, label, True)
+                self.app.call_from_thread(self.app.log_line, f"active provider: {label}", "ok")
+                self.app.call_from_thread(self.app.notify, f"Active provider set to {self._current.get('label', pid)}", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error activating: {exc}", severity="error", timeout=3)
+
+        self.run_worker(run_activate, thread=True)
+
+    def _toggle_enable_current(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+        new_state = not self._current.get("enabled", False)
+
+        def run_toggle() -> None:
+            try:
+                res = self.app.sidecar.call("providers.set", {"id": pid, "enabled": new_state}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                state_str = "enabled" if new_state else "disabled"
+                self.app.call_from_thread(self.app.notify, f"{self._current.get('label', pid)} {state_str}", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error toggling provider: {exc}", severity="error", timeout=3)
+
+        self.run_worker(run_toggle, thread=True)
+
+    def _apply_model_input(self) -> None:
+        if not self._current:
+            return
+        val = self.query_one("#input-model", Input).value.strip()
+        self._apply_model(val)
+
+    def _apply_model(self, model_name: str) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+
+        def run_set() -> None:
+            try:
+                res = self.app.sidecar.call("providers.set", {"id": pid, "model": model_name}) or {}
+                self.app.sidecar.call("providers.activate", {"id": pid})
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+                label = f"{self._current.get('label', pid)}: {model_name or 'default'}"
+                self.app.call_from_thread(self.app.set_status, label, True)
+                self.app.call_from_thread(self.app.log_line, f"model: {label}", "ok")
+                self.app.call_from_thread(self.app.notify, f"Model set to {model_name or 'default'}", timeout=2)
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Error setting model: {exc}", severity="error", timeout=3)
+
+        self.run_worker(run_set, thread=True)
+
+    def _open_model_picker(self) -> None:
+        if not self._current:
+            return
+        pid = self._current["id"]
+        cur_prov = self._current
+
+        def fetch_models() -> None:
+            try:
+                detail = self.app.sidecar.call("providers.models", {"id": pid}) or {}
+                models = detail.get("models") or []
+                current = str(detail.get("current") or cur_prov.get("model") or "")
+                picks = (self.app.sidecar.call("providers.suggest") or {}).get("picks") or []
+            except Exception as exc:
+                self.app.call_from_thread(self.app.notify, f"Failed fetching models: {exc}", severity="error")
+                return
+
+            def on_picked(choice: dict | None) -> None:
+                if not choice:
+                    return
+                if choice.get("action") == "model":
+                    model_val = choice.get("model", "")
+                    self._apply_model(model_val)
+                elif choice.get("action") == "suggest":
+                    sug_pid = choice.get("provider")
+                    if sug_pid:
+                        self._activate_provider_id(sug_pid)
+
+            self.app.call_from_thread(
+                lambda: self.app.push_screen(ModelPicker(cur_prov, models, current, picks), on_picked)
+            )
+
+        self.run_worker(fetch_models, thread=True)
+
+    def _activate_provider_id(self, pid: str) -> None:
+        def run_act() -> None:
+            try:
+                res = self.app.sidecar.call("providers.activate", {"id": pid}) or {}
+                self.app.call_from_thread(self._on_provider_updated, pid, res)
+            except Exception:
+                pass
+        self.run_worker(run_act, thread=True)
+
+    def _on_provider_updated(self, pid: str, res: dict) -> None:
+        provs = res.get("providers")
+        if provs:
+            self.providers = list(provs)
+            self.app.providers_cache = self.providers
+        self._fill(self._filter_needle, keep_id=pid)
+
+    def action_close(self) -> None:
         self.dismiss(None)
 
-    async def on_key(self, event) -> None:
-        if event.key == "escape":
-            event.stop()
-            self.dismiss(None)
+    def action_test(self) -> None:
+        self._test_current_provider()
+
+    def action_focus_key(self) -> None:
+        try:
+            self.query_one("#input-api-key", Input).focus()
+        except Exception:
+            pass
+
+    def action_focus_url(self) -> None:
+        try:
+            self.query_one("#input-base-url", Input).focus()
+        except Exception:
+            pass
+
+    def action_toggle(self) -> None:
+        self._toggle_enable_current()
 
 
 class ModelPicker(ModalScreen[dict | None]):
+
+    BINDINGS = [
+        Binding("escape", "close", "Close", priority=True),
+    ]
 
     def __init__(self, provider: dict, models: list[str], current: str,
                  suggestions: list[dict] | None = None) -> None:
@@ -489,60 +1025,81 @@ class ModelPicker(ModalScreen[dict | None]):
     def compose(self) -> ComposeResult:
         with Vertical():
             title = Text()
-            title.append("MODEL", style=f"bold {AMBER}")
-            title.append(f"   {self.provider.get('label', '')}", style=INK_MUTED)
+            title.append("CHOOSE MODEL", style=f"bold {AMBER}")
+            title.append(f"   {self.provider.get('label', '')}", style=f"bold {INK}")
             if self.current:
-                title.append(f"   now: {self.current}", style=GREEN)
+                title.append(f"   (current: {self.current})", style=GREEN)
             yield Static(title)
-            yield Input(placeholder="filter models", id="model-filter")
+            yield Static(Text("Select a model or type any custom model name below:", style=INK_MUTED))
+            yield Input(placeholder="Search models or type custom name...", id="model-filter", classes="modal-input")
             yield ListView(id="model-list")
-            yield Static(Text("enter choose · esc close", style=INK_FAINT))
+            with Horizontal(id="model-footer-bar"):
+                yield Static(Text("enter select · esc cancel", style=INK_FAINT), classes="footer-hints")
+                yield Button("Select", id="btn-select-model", classes="ui-btn -primary")
+                yield Button("Cancel", id="btn-cancel-model", classes="ui-btn")
 
     def on_mount(self) -> None:
         self._fill("")
-        self.query_one("#model-filter", Input).focus()
+        try:
+            self.query_one("#model-filter", Input).focus()
+        except Exception:
+            pass
 
     def _fill(self, needle: str) -> None:
+        needle_raw = needle.strip()
+        needle = needle_raw.lower()
         rows: list[dict] = []
         if not needle:
-            rows.append({"kind": "back", "label": "← providers", "value": ""})
+            rows.append({"kind": "back", "label": "← back to providers", "value": ""})
             if self.suggestions:
-                rows.append({"kind": "header", "label": "SUGGESTED", "value": ""})
+                rows.append({"kind": "header", "label": "SUGGESTED MODELS", "value": ""})
                 for pick in self.suggestions:
                     rows.append({
                         "kind": "suggest",
                         "provider": pick.get("provider"),
-                        "label": f"{pick.get('label', pick.get('provider'))}   "
-                                 f"{pick.get('model') or '-'}   "
-                                 f"{pick.get('reason', '')}",
-                        "value": "",
+                        "label": f"★ {pick.get('label', pick.get('provider')):<24} {pick.get('model') or '-':<26} {pick.get('reason', '')}",
+                        "value": pick.get("model") or "",
                     })
-                rows.append({"kind": "header", "label": "ALL MODELS", "value": ""})
-        needle = needle.lower()
-        if not needle:
-            rows.append({"kind": "model", "label": "(provider default)", "value": ""})
+                rows.append({"kind": "header", "label": "ALL AVAILABLE MODELS", "value": ""})
+            rows.append({"kind": "model", "label": "● (provider default)", "value": ""})
+        else:
+            rows.append({"kind": "model", "label": f"✎ Use custom model: \"{needle_raw}\"", "value": needle_raw})
+
         matching = [name for name in self.models if not needle or needle in name.lower()]
         for name in matching[:150]:
-            marker = "*" if name == self.current else " "
-            rows.append({"kind": "model", "label": f"{marker} {name}", "value": name})
+            if name == self.current:
+                label = f"✓ {name} (active)"
+                style = GREEN
+            else:
+                label = f"  {name}"
+                style = INK_DIM
+            rows.append({"kind": "model", "label": label, "value": name, "style": style})
+
         hidden = len(matching) - min(len(matching), 150)
         if hidden > 0:
-            rows.append({"kind": "note", "label": f"{hidden} more · keep typing", "value": ""})
+            rows.append({"kind": "note", "label": f"... and {hidden} more matching models (type more to narrow down)", "value": ""})
 
         self._rows = rows
         view = self.query_one("#model-list", ListView)
         view.clear()
         for row in rows:
-            style = {"suggest": AMBER, "note": INK_FAINT,
-                     "header": INK_FAINT, "back": INK_DIM}.get(row["kind"], INK_MUTED)
-            text = Text(row["label"], style=style)
-            if row["kind"] in ("header",):
-                text.stylize("bold")
-            view.append(ListItem(Static(text)))
+            kind = row["kind"]
+            if kind == "header":
+                view.append(ListItem(Static(Text(row["label"], style=f"bold {AMBER}"))))
+            elif kind == "back":
+                view.append(ListItem(Static(Text(row["label"], style=INK_MUTED))))
+            elif kind == "suggest":
+                view.append(ListItem(Static(Text(row["label"], style=YELLOW))))
+            elif kind == "note":
+                view.append(ListItem(Static(Text(row["label"], style=INK_FAINT))))
+            else:
+                st = row.get("style", INK)
+                view.append(ListItem(Static(Text(row["label"], style=st))))
         view.index = 0 if rows else None
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        self._fill(event.value)
+        if event.input.id == "model-filter":
+            self._fill(event.value)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
@@ -551,6 +1108,14 @@ class ModelPicker(ModalScreen[dict | None]):
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         index = event.list_view.index
         self._choose(index if index is not None else 0)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id
+        if btn_id == "btn-select-model":
+            index = self.query_one("#model-list", ListView).index
+            self._choose(index if index is not None else 0)
+        elif btn_id == "btn-cancel-model":
+            self.dismiss(None)
 
     def _choose(self, index: int) -> None:
         if not self._rows or index < 0 or index >= len(self._rows):
@@ -564,13 +1129,8 @@ class ModelPicker(ModalScreen[dict | None]):
         elif row["kind"] == "model":
             self.dismiss({"action": "model", "model": row["value"]})
 
-    def key_escape(self) -> None:
+    def action_close(self) -> None:
         self.dismiss(None)
-
-    async def on_key(self, event) -> None:
-        if event.key == "escape":
-            event.stop()
-            self.dismiss(None)
 
 
 class SessionModal(ModalScreen[dict | None]):

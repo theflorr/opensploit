@@ -48,9 +48,9 @@ tui.bat
 
 ## AI Providers
 
-Hit `model` button to choose your model:
+Hit the `model` button (or `ctrl+p`) to open the Provider & Model Manager:
 
-- **API Keys**: OpenAI, Anthropic, Gemini, DeepSeek, Groq, OpenRouter, etc. (Press `ctrl+k` on any provider to paste your key).
+- **API Keys**: OpenAI, Anthropic, Gemini, DeepSeek, Groq, OpenRouter, etc. Set keys, pick models, configure custom base URLs, and test connections with live feedback.
 - **Free / Local**: Ollama, LM Studio, or local llama.cpp endpoints.
 - **CLI Tools**: If you already have tools like Claude Code, OpenCode, Aider, or Gemini CLI installed on your PC, OpenSploit will auto-detect them without needing extra keys.
 
