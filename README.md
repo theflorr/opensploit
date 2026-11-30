@@ -83,3 +83,10 @@ If you want a single `.exe` file without needing Python installed:
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build_pyapp.ps1
 ```
+
+---
+
+## Disclaimer
+
+OpenSploit is provided as-is for research and development purposes. The authors and maintainers assume no liability or responsibility for any account bans, moderation actions, suspensions, or damages incurred through the use of this software. You are solely responsible for how you use OpenSploit and for any scripts, tools, or actions created or executed with it.
+
