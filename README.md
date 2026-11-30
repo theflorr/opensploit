@@ -2,6 +2,8 @@
 
 A terminal-based Roblox script executor, controlled by agents. 
 
+![OpenSploit Preview](preview.png)
+
 Opensploit features a clean terminal dashboard with dual Luau code editors and two AI assistants that hook into your live Roblox game.
 It does what normal executors can't: it reverse engineers game instances in real time, spots vulnerable
 remotes, and writes and runs working scripts/exploits straight from your terminal. No key, source available.   
