@@ -1,4 +1,4 @@
-# SLaunch.exe — reversing notes
+# SLaunch.exe - reversing notes
 
 `SLaunch.exe` (395,776 bytes, PE32+ x64, image base `0x140000000`, PDB leak
 `C:\Users\quivi\source\repos\SLaunch\x64\Release\SLaunch.pdb`).
@@ -106,7 +106,7 @@ the client binary that the core was built against is the one running.
 The core's own injection is APC-based (`QueueUserAPC`, resolved dynamically;
 `OpenProcess` + `VirtualAllocEx` + `WriteProcessMemory` are static imports), and
 the injected module connects back to the core over loopback. That means the
-**core must be listening before / while the client comes up** — booting it after
+**core must be listening before / while the client comes up** - booting it after
 the game is already running leaves no module to talk to, and `/execute_script`
 answers `200` while dropping the script.
 

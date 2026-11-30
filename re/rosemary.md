@@ -1,11 +1,11 @@
-# Rosemary — architecture notes (build `DA16E356…`)
+# Rosemary - architecture notes (build `DA16E356…`)
 
 ## Binaries
 
 | file | size | type | protection |
 |---|---|---|---|
-| `Rosemary.exe` | 11,718,656 | Rust / Tauri 2 | none — no VM, no packer, normal section entropy |
-| `module.dll` (payload) | 4,457,472 | MSVC C++ | none — no VM; contains Luau + `getgenv` + builtins |
+| `Rosemary.exe` | 11,718,656 | Rust / Tauri 2 | none - no VM, no packer, normal section entropy |
+| `module.dll` (payload) | 4,457,472 | MSVC C++ | none - no VM; contains Luau + `getgenv` + builtins |
 
 Payload source (hardcoded in the exe):
 
@@ -31,7 +31,7 @@ Not HTTP. Verified live:
 
 - Byte-mode pipe (`NamedPipeType = 0`), no message boundaries.
 
-- The pipe survives after `Rosemary.exe` is killed — the module keeps serving.
+- The pipe survives after `Rosemary.exe` is killed - the module keeps serving.
 
 - A foreign client can open the pipe (we get a valid handle), but the module
   sends no greeting and ignores:
@@ -71,9 +71,9 @@ Not HTTP. Verified live:
 |---|---|---|---|
 | SolaraV3.dll | MSVC | no packer, **in-function VM** in the 21.9 KB client manager | n/a (self-contained) |
 | Rosemary.exe | Rust/Tauri | none | GitHub `module.dll` |
-| Rosemary module.dll | MSVC | none | — |
+| Rosemary module.dll | MSVC | none | - |
 | JJSploit.exe | Rust | none | fetched module |
-| Fluxus.exe | — | **packed** (sections raw=0, 30 MB section, entropy 7.79, mangled name) | — |
+| Fluxus.exe | - | **packed** (sections raw=0, 30 MB section, entropy 7.79, mangled name) | - |
 
 Tooling: `re/triage_pe.py`, `re/ws_host.py`.
 
@@ -84,7 +84,7 @@ Tooling: `re/triage_pe.py`, `re/ws_host.py`.
 
 Static route:
 
-1. `0x18005d660` — pipe server: decrypts its own strings, `GetCurrentProcessId`,
+1. `0x18005d660` - pipe server: decrypts its own strings, `GetCurrentProcessId`,
    builds the pipe name, `CreateNamedPipe`, then loops:
 2. `ReadFile(8)` → header. `dword[0] == 0x52534d59` (`"YMSR"`),
    `dword[4] == payload length` (1 .. 0x800000).

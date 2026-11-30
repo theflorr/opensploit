@@ -517,8 +517,8 @@ class ProviderPicker(ModalScreen[dict | None]):
                     yield Static("", id="detail-desc")
 
                     with Horizontal(classes="detail-field-row", id="row-provider-actions"):
-                        yield Button("★ Set as Active Provider", id="btn-set-active", classes="ui-btn -primary")
-                        yield Button("⏻ Toggle Enable", id="btn-toggle-enable", classes="ui-btn")
+                        yield Button("Set as Active Provider", id="btn-set-active", classes="ui-btn -primary")
+                        yield Button("Toggle Enable", id="btn-toggle-enable", classes="ui-btn")
 
                     yield Static("MODEL SELECTION", classes="detail-section-title")
                     yield Static("", id="detail-model-display")
@@ -542,11 +542,11 @@ class ProviderPicker(ModalScreen[dict | None]):
 
                     yield Static("CONNECTION & STATUS TEST", classes="detail-section-title")
                     with Horizontal(classes="detail-field-row"):
-                        yield Button("⚡ Test Connection", id="btn-test-connection", classes="ui-btn -primary")
+                        yield Button("Test Connection", id="btn-test-connection", classes="ui-btn -primary")
                         yield Static("", id="test-status-display")
 
             with Horizontal(id="provider-footer-bar"):
-                yield Static(Text("↑/↓ select provider · enter browse models · tab navigate · esc close", style=INK_FAINT), classes="footer-hints")
+                yield Static(Text("arrows select provider | enter browse models | tab navigate | esc close", style=INK_FAINT), classes="footer-hints")
                 yield Button("Close", id="btn-close-modal", classes="ui-btn")
 
     def on_mount(self) -> None:
@@ -603,11 +603,11 @@ class ProviderPicker(ModalScreen[dict | None]):
                 state = row["state"]
                 item_text = Text()
                 if p.get("active"):
-                    item_text.append("● ", style=f"bold {AMBER}")
+                    item_text.append("* ", style=f"bold {AMBER}")
                     item_text.append(f"{p['label']:<18}", style=f"bold {INK}")
                     item_text.append(f" [ACTIVE]", style=f"bold {AMBER}")
                 else:
-                    bullet = "✓ " if p.get("enabled") and (p.get("has_key") or p.get("local") or p.get("detected")) else "○ "
+                    bullet = "* " if p.get("enabled") and (p.get("has_key") or p.get("local") or p.get("detected")) else "  "
                     color = GREEN if state == "ready" else (YELLOW if state == "needs key" else INK_MUTED)
                     item_text.append(bullet, style=color)
                     item_text.append(f"{p['label']:<18}", style=INK)
@@ -645,17 +645,17 @@ class ProviderPicker(ModalScreen[dict | None]):
 
         badges = Text()
         if p.get("active"):
-            badges.append(" ● ACTIVE ", style=f"bold {AMBER} on #2C1B0C")
+            badges.append(" ACTIVE ", style=f"bold {AMBER} on #2C1B0C")
             badges.append(" ")
         else:
-            badges.append(" ○ INACTIVE ", style=f"{INK_MUTED} on #181512")
+            badges.append(" INACTIVE ", style=f"{INK_MUTED} on #181512")
             badges.append(" ")
 
         if p.get("enabled"):
-            badges.append(" ✓ ENABLED ", style=f"bold {GREEN} on #142214")
+            badges.append(" ENABLED ", style=f"bold {GREEN} on #142214")
             badges.append(" ")
         else:
-            badges.append(" ✕ DISABLED ", style=f"{RED} on #241412")
+            badges.append(" DISABLED ", style=f"{RED} on #241412")
             badges.append(" ")
 
         kind = str(p.get("kind", ""))
@@ -676,10 +676,10 @@ class ProviderPicker(ModalScreen[dict | None]):
 
         btn_active = self.query_one("#btn-set-active", Button)
         if p.get("active"):
-            btn_active.label = "✓ Current Active Provider"
+            btn_active.label = "Current Active Provider"
             btn_active.disabled = True
         else:
-            btn_active.label = "★ Set as Active Provider"
+            btn_active.label = "Set as Active Provider"
             btn_active.disabled = False
 
         btn_enable = self.query_one("#btn-toggle-enable", Button)
@@ -702,9 +702,9 @@ class ProviderPicker(ModalScreen[dict | None]):
         if is_cli:
             detected = p.get("detected")
             if detected:
-                key_status.update(Text("✓ CLI tool is detected and authenticated via its local environment", style=GREEN))
+                key_status.update(Text("CLI tool is detected and authenticated via its local environment", style=GREEN))
             else:
-                key_status.update(Text("⚠ CLI tool not found in PATH (install it to use)", style=RED))
+                key_status.update(Text("CLI tool not found in PATH (install it to use)", style=RED))
             key_input.disabled = True
             key_save_btn.disabled = True
             key_clear_btn.disabled = True
@@ -717,10 +717,10 @@ class ProviderPicker(ModalScreen[dict | None]):
             key_input.disabled = False
             key_save_btn.disabled = False
             if p.get("has_key"):
-                key_status.update(Text("✓ API Key is saved and active", style=GREEN))
+                key_status.update(Text("API Key is saved and active", style=GREEN))
                 key_clear_btn.disabled = False
             else:
-                key_status.update(Text("⚠ No API key configured (paste key below and click Save)", style=YELLOW))
+                key_status.update(Text("No API key configured (paste key below and click Save)", style=YELLOW))
                 key_clear_btn.disabled = True
         key_input.value = ""
 
@@ -793,7 +793,7 @@ class ProviderPicker(ModalScreen[dict | None]):
             return
         pid = self._current["id"]
         status_widget = self.query_one("#test-status-display", Static)
-        status_widget.update(Text("⚡ Testing connection...", style=AMBER))
+        status_widget.update(Text("Testing connection...", style=AMBER))
 
         def run_test() -> None:
             try:
@@ -801,11 +801,11 @@ class ProviderPicker(ModalScreen[dict | None]):
                 ok = bool(res.get("ok"))
                 detail = str(res.get("detail") or "")
                 if ok:
-                    msg = Text(f"✓ Connected: {detail}", style=GREEN)
+                    msg = Text(f"Connected: {detail}", style=GREEN)
                 else:
-                    msg = Text(f"✕ Failed: {detail}", style=RED)
+                    msg = Text(f"Failed: {detail}", style=RED)
             except Exception as exc:
-                msg = Text(f"✕ Error: {exc}", style=RED)
+                msg = Text(f"Error: {exc}", style=RED)
 
             self.app.call_from_thread(lambda: status_widget.update(msg))
 
@@ -1050,25 +1050,25 @@ class ModelPicker(ModalScreen[dict | None]):
         needle = needle_raw.lower()
         rows: list[dict] = []
         if not needle:
-            rows.append({"kind": "back", "label": "← back to providers", "value": ""})
+            rows.append({"kind": "back", "label": "<-- back to providers", "value": ""})
             if self.suggestions:
                 rows.append({"kind": "header", "label": "SUGGESTED MODELS", "value": ""})
                 for pick in self.suggestions:
                     rows.append({
                         "kind": "suggest",
                         "provider": pick.get("provider"),
-                        "label": f"★ {pick.get('label', pick.get('provider')):<24} {pick.get('model') or '-':<26} {pick.get('reason', '')}",
+                        "label": f"* {pick.get('label', pick.get('provider')):<24} {pick.get('model') or '-':<26} {pick.get('reason', '')}",
                         "value": pick.get("model") or "",
                     })
                 rows.append({"kind": "header", "label": "ALL AVAILABLE MODELS", "value": ""})
-            rows.append({"kind": "model", "label": "● (provider default)", "value": ""})
+            rows.append({"kind": "model", "label": "(provider default)", "value": ""})
         else:
-            rows.append({"kind": "model", "label": f"✎ Use custom model: \"{needle_raw}\"", "value": needle_raw})
+            rows.append({"kind": "model", "label": f"Use custom model: \"{needle_raw}\"", "value": needle_raw})
 
         matching = [name for name in self.models if not needle or needle in name.lower()]
         for name in matching[:150]:
             if name == self.current:
-                label = f"✓ {name} (active)"
+                label = f"* {name} (active)"
                 style = GREEN
             else:
                 label = f"  {name}"
@@ -2420,12 +2420,12 @@ class OpenSploitApp(App):
             self.query_one(TabbedContent).active = arg
         elif command in ("help", "?"):
             self.query_one(f"#agent-{mode}", AgentView).add_answer(
-                "**commands** — `/new` new chat · `/chats` switch · `/clients` "
+                "**commands**: `/new` new chat · `/chats` switch · `/clients` "
                 "pick a target · `/clear` clear this transcript · `/stop` cancel "
                 "the running turn · `/settings` config · `/update` check the "
                 "engine · `/diagnostics` core report · `/storage` local data · "
                 "`/mode scripter|exploit`\n\n"
-                "**keys** — `ctrl+r` run · `ctrl+s` save · `ctrl+o` open · "
+                "**keys**: `ctrl+r` run · `ctrl+s` save · `ctrl+o` open · "
                 "`ctrl+a` attach · `ctrl+p` providers · `ctrl+t` target client · "
                 "`ctrl+,` settings · `ctrl+b` swap · `ctrl+l` logs · "
                 "`esc` `esc` stop the agent · `ctrl+q` quit")

@@ -1,4 +1,4 @@
-# Solara V3 core — protocol notes (0.1.9a)
+# Solara V3 core - protocol notes (0.1.9a)
 
 Everything below was confirmed against a live `SolaraV3.dll` loaded by our own
 host (not the official UI).
@@ -41,7 +41,7 @@ Guid: <the exact string passed to Start>
 | `/state` | anything | `500 Internal Server Error` |
 
 `/execute_script` validates the pid (only Roblox pids pass) and then answers
-`200` even when the client has no injected module — the script is dropped. It is
+`200` even when the client has no injected module - the script is dropped. It is
 **not** proof of execution.
 
 ## `/request` vocabulary
@@ -61,7 +61,7 @@ getscriptbytecode -> 400 Bad Request: cannot find key: address
 ```
 
 `attach`, `inject`, `list_clients`, `attach_client`, `execute` etc. are **not**
-request types — the attach verb is not exposed here.
+request types - the attach verb is not exposed here.
 
 ## Client detection
 
@@ -71,7 +71,7 @@ The core finds Roblox without our help:
   the pid, plus a username read from the process.
 - `client_id` is always that pid.
 - It does **not** connect to an already-running client, and it does not inject
-  one that started before or after the core — verified both orders.
+  one that started before or after the core - verified both orders.
 
 ## Consequence
 
