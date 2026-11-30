@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+from . import config
+
+NAME = "agent_sessions.json"
+MAX_MESSAGES = 400
+MODES = ("scripter", "exploit")
+MAX_SESSIONS = 60
+
+
+def _path() -> Path:
+    return config.data_dir() / NAME
+
+
+def _load() -> dict:
+    try:
+        data = json.loads(_path().read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
+            return data
+    except Exception:
+        pass
+    return {"active": None, "sessions": {}}
+
+
+def _save(data: dict) -> None:
+    path = _path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    config.restrict(path)
+
+
+SESSION_PREFIX = "Session "
+
+
+def _next_label(data: dict) -> str:
+    highest = int(data.get("session_counter") or 0)
+    for session in data["sessions"].values():
+        title = str(session.get("title") or "")
+        if title.startswith(SESSION_PREFIX):
+            try:
+                highest = max(highest, int(title[len(SESSION_PREFIX):].strip()))
+            except ValueError:
+                pass
+    highest += 1
+    data["session_counter"] = highest
+    return f"{SESSION_PREFIX}{highest}"
+
+
+def _threads(session: dict) -> dict:
+    stored = session.get("messages")
+    if isinstance(stored, dict):
+        return {mode: list(stored.get(mode) or []) for mode in MODES}
+    legacy = list(stored or [])
+    mode = str(session.get("mode") or "scripter")
+    if mode not in MODES:
+        mode = "scripter"
+    threads = {name: [] for name in MODES}
+    threads[mode] = legacy
+    return threads
+
+
+def _count(messages: list, roles=("user", "agent")) -> int:
+    return sum(1 for message in messages if message.get("role") in roles)
+
+
+def list_sessions() -> dict:
+    data = _load()
+    rows = []
+    for sid, session in data["sessions"].items():
+        threads = _threads(session)
+        rows.append({
+            "id": sid,
+            "title": session.get("title") or "chat",
+            "mode": session.get("mode") or "scripter",
+            "count": _count(threads["scripter"]) + _count(threads["exploit"]),
+            "scripter": _count(threads["scripter"]),
+            "exploit": _count(threads["exploit"]),
+            "updated": session.get("updated") or 0,
+            "active": sid == data.get("active"),
+        })
+    rows.sort(key=lambda row: row["updated"], reverse=True)
+    return {"active": data.get("active"), "sessions": rows[:MAX_SESSIONS]}
+
+
+def new_session(mode: str = "scripter", title: str | None = None) -> dict:
+    data = _load()
+    sid = f"chat-{int(time.time() * 1000):x}-{os.urandom(2).hex()}"
+    now = time.time()
+    data["sessions"][sid] = {
+        "title": title or _next_label(data),
+        "mode": mode,
+        "created": now,
+        "updated": now,
+        "messages": {mode: [] for mode in MODES},
+    }
+    data["active"] = sid
+    _trim(data)
+    _save(data)
+    return get_session(sid)
+
+
+def get_session(sid: str | None = None) -> dict:
+    data = _load()
+    sid = sid or data.get("active")
+    session = data["sessions"].get(sid or "")
+    if not session:
+        return new_session()
+    threads = _threads(session)
+    return {"id": sid, "title": session.get("title") or "chat",
+            "mode": session.get("mode") or "scripter",
+            "messages": threads,
+            "counts": {mode: _count(threads[mode]) for mode in MODES}}
+
+
+def activate(sid: str) -> dict:
+    data = _load()
+    if sid not in data["sessions"]:
+        raise KeyError("unknown session")
+    data["active"] = sid
+    _save(data)
+    return get_session(sid)
+
+
+def ensure(mode: str = "scripter") -> str:
+    data = _load()
+    active = data.get("active")
+    if active and active in data["sessions"]:
+        return active
+    return new_session(mode)["id"]
+
+
+def append(sid: str, entry: dict, mode: str = "scripter") -> None:
+    data = _load()
+    session = data["sessions"].get(sid)
+    if not session:
+        return
+    mode = mode if mode in MODES else "scripter"
+    threads = _threads(session)
+    message = dict(entry)
+    message.setdefault("at", time.time())
+    threads[mode].append(message)
+    threads[mode] = threads[mode][-MAX_MESSAGES:]
+    session["messages"] = threads
+    session["updated"] = time.time()
+    if message.get("role") == "user":
+        session["mode"] = mode
+    _save(data)
+
+
+def clear(sid: str) -> dict:
+    data = _load()
+    session = data["sessions"].get(sid)
+    if not session:
+        raise KeyError("unknown session")
+    session["messages"] = {mode: [] for mode in MODES}
+    session["updated"] = time.time()
+    _save(data)
+    return get_session(sid)
+
+
+def delete(sid: str) -> dict:
+    data = _load()
+    data["sessions"].pop(sid, None)
+    if data.get("active") == sid:
+        data["active"] = None
+    _save(data)
+    if not data["sessions"]:
+        return new_session()
+    return list_sessions()
+
+
+def reset() -> dict:
+    _save({"active": None, "sessions": {}})
+    return {"sessions": 0}
+
+
+def prune_empty() -> dict:
+    data = _load()
+    removed = 0
+    for sid in list(data["sessions"]):
+        session = data["sessions"][sid]
+        threads = _threads(session)
+        if any(threads[mode] for mode in MODES):
+            continue
+        data["sessions"].pop(sid, None)
+        removed += 1
+        if data.get("active") == sid:
+            data["active"] = None
+    if removed:
+        _save(data)
+    return {"removed": removed, "sessions": list_sessions()}
+
+
+def _trim(data: dict) -> None:
+    sessions = data["sessions"]
+    if len(sessions) <= MAX_SESSIONS:
+        return
+    ordered = sorted(sessions.items(), key=lambda item: item[1].get("updated") or 0)
+    for sid, _session in ordered[: len(sessions) - MAX_SESSIONS]:
+        sessions.pop(sid, None)

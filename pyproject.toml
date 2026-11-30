@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opensploit"
+dynamic = ["version"]
+description = "A terminal-based Roblox script executor with built-in AI"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "theflorr" }]
+dependencies = ["textual>=0.80", "rich>=13"]
+
+[project.optional-dependencies]
+tui = ["textual>=0.80", "rich>=13"]
+syntax = ["textual[syntax]>=0.80"]
+
+[project.scripts]
+opensploit = "opensploit.__main__:main"
+
+[tool.hatch.version]
+path = "src/opensploit/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opensploit"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["F", "E9", "W6"]
+

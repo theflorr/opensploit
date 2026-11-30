@@ -1,0 +1,22 @@
+{
+  "module_sha256": "04778c0b3a849f58851d0a7ecf2b4f868d140df45b116c85609be1bedcec2066",
+  "module_size": 4431360,
+  "magic": "YMSR",
+  "magic_hex": "0x52534d59",
+  "magic_offset": "0x5e497",
+  "max_payload": 8388608,
+  "pipe_prefix": "rosemary-",
+  "has_pipe_server": true,
+  "arch": "x64",
+  "image_base": "0x180000000",
+  "engine": "rosemary",
+  "module_url": "https://github.com/thefreakingthings/files/raw/refs/heads/main/module.dll",
+  "package_source": "rosemary.wtf",
+  "package_sha256": "da16e3567dc30a1b94ba126d6e34a19008e64db73c5521b0cce2a8265ed3dd0f",
+  "package_timestamp": 1795344895,
+  "rosemary_version": "v1.0.2-espresso-b",
+  "roblox_version": "version-2c6fd5e09aaf4cfa",
+  "luau_version": "0.748",
+  "ui_version": "0.4",
+  "generated_utc": "2026-11-28T13:16:20Z"
+}

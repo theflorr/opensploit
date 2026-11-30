@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+opensploit*.exe
+*.spec
+.pyapp-src/
+tests/*.png
+AGENTS.md
+*.lnk
+*.log
