@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "A terminal-based Roblox script executor with built-in AI"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
 authors = [{ name = "theflorr" }]
 dependencies = ["textual>=0.80", "rich>=13"]
 

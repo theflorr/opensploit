@@ -1,16 +1,27 @@
-MIT License
+Source-Available Non-Distribution License
 
-Copyright (c) 2026 He
+Copyright (c) 2026 theflorr
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted to any person obtaining a copy of this software and 
+associated documentation files (the "Software") to use, run, execute, and modify 
+the Software, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Permitted Uses:
+   - Private and Personal Use: You may use and run the Software for any lawful personal purpose.
+   - Commercial Use: You may use and run the Software internally within a business or commercial entity.
+   - Local Modification: You may modify and adapt the source code locally for your own use.
+
+2. Restrictions (No Redistribution):
+   - You may NOT distribute, redistribute, publish, sublicense, vend, rent, lease, 
+     mirror, host for public download, or otherwise transfer or make available the 
+     Software or any modified versions, forks, or derivative works thereof to any 
+     third party, whether in source code or compiled/binary form.
+   - Any modifications or derivative works created by you are for your own private 
+     or internal use only and must not be published or distributed.
+
+3. Reservation of Rights:
+   - All intellectual property rights in and to the Software remain exclusively with 
+     the original author.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
