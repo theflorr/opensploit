@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,7 @@ class FakeSession:
     pid = 4242
 
 
-def fake_chat(messages, pid=None, system=None, on_delta=None):
+def fake_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
     last = messages[-1]["content"] if messages else ""
     reply = _fake_reply(last)
     if on_delta is not None:
@@ -103,7 +104,7 @@ def main() -> int:
 
     captured: dict = {}
 
-    def capture_chat(messages, pid=None, system=None, on_delta=None):
+    def capture_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         captured["messages"] = [dict(message) for message in messages]
         return {"provider": "fake", "text": json.dumps(
             {"action": "final", "text": "ok"})}
@@ -163,7 +164,7 @@ def main() -> int:
         seen_run["code"] = code
         return {"ok": True, "data": {"bench": True}}
 
-    def bench_chat(messages, pid=None, system=None, on_delta=None):
+    def bench_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         stage["n"] += 1
         if stage["n"] == 1:
             return {"text": json.dumps({"action": "tool", "tool": "workbench_write",
@@ -201,7 +202,7 @@ def main() -> int:
     edit_events: list = []
     stage["n"] = 0
 
-    def edit_error_chat(messages, pid=None, system=None, on_delta=None):
+    def edit_error_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         stage["n"] += 1
         if stage["n"] == 1:
             return {"text": json.dumps({"action": "tool", "tool": "workbench_edit",
@@ -301,7 +302,7 @@ def main() -> int:
     dsml_stage = {"n": 0}
     dsml_events: list = []
 
-    def dsml_chat(messages, pid=None, system=None, on_delta=None):
+    def dsml_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         dsml_stage["n"] += 1
         if dsml_stage["n"] == 1:
             return {"text": dsml}
@@ -318,7 +319,7 @@ def main() -> int:
 
     flaky = {"n": 0, "messages": []}
 
-    def flaky_chat(messages, pid=None, system=None, on_delta=None):
+    def flaky_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         flaky["n"] += 1
         if flaky["n"] == 1:
             raise RuntimeError("the model returned nothing (finish=length, reasoning=120 chars)")
@@ -337,7 +338,7 @@ def main() -> int:
 
     long_calls = {"n": 0}
 
-    def long_chat(messages, pid=None, system=None, on_delta=None):
+    def long_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         long_calls["n"] += 1
         if long_calls["n"] <= 30:
             return {"text": json.dumps({"action": "tool", "tool": "game_info",
@@ -375,7 +376,7 @@ def main() -> int:
 
     repair_calls = {"n": 0}
 
-    def repair_chat(messages, pid=None, system=None, on_delta=None):
+    def repair_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         repair_calls["n"] += 1
         if repair_calls["n"] == 1:
             return {"text": broken}
@@ -391,7 +392,7 @@ def main() -> int:
 
     garbage = {"n": 0}
 
-    def garbage_chat(messages, pid=None, system=None, on_delta=None):
+    def garbage_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         garbage["n"] += 1
         last = str(messages[-1].get("content") or "")
         if "plain markdown" in last or "Stop calling tools" in last:
@@ -413,7 +414,7 @@ def main() -> int:
     def boom_tool(session, name, args, mode, context=None):
         raise RuntimeError("engine exploded")
 
-    def boom_chat(messages, pid=None, system=None, on_delta=None):
+    def boom_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         boom["n"] += 1
         if boom["n"] == 1:
             return {"text": json.dumps({"action": "tool", "tool": "game_info",
@@ -431,7 +432,7 @@ def main() -> int:
 
     appends = {"n": 0}
 
-    def append_chat(messages, pid=None, system=None, on_delta=None):
+    def append_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
         appends["n"] += 1
         if appends["n"] == 1:
             return {"text": json.dumps({"action": "tool", "tool": "workbench_write",
@@ -455,6 +456,25 @@ def main() -> int:
     failures += check("append run reports the script",
                       appended.get("text") == "appended",
                       str(appended.get("text"))[:40])
+
+    cancel = threading.Event()
+
+    def cancel_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
+        if on_delta is not None:
+            on_delta('{"action":"tool"', "content")
+        cancel.set()  # esc esc lands while the reply is still streaming
+        return {"text": json.dumps({"action": "tool", "tool": "game_info", "args": {}})}
+
+    calls.clear()
+    providers.chat = cancel_chat
+    stopped = agent.run(FakeSession(), "scripter", "go",
+                        should_stop=lambda: cancel.is_set(),
+                        emit=lambda kind, payload: None)
+    failures += check("cancel mid-stream stops before the next tool",
+                      bool(stopped.get("cancelled")) and not calls,
+                      f"{stopped.get('cancelled')} · {calls}")
+    failures += check("cancelled reply is short", stopped.get("text") == "Stopped.",
+                      str(stopped.get("text")))
 
     game_tools.call = real_call
     guard = game_tools.call(FakeSession(), "fire_remote", {}, "scripter")

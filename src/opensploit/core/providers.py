@@ -673,17 +673,48 @@ def _empty_reply(choice: dict, reasoning: str = "") -> RuntimeError:
         f"the model returned nothing (finish={finish}, reasoning={len(reasoning)} chars)")
 
 
+def _native_tool_text(calls: list[dict]) -> str:
+    """Turn provider tool calls into the JSON protocol the agent loop expects.
+
+    Some gateways inject their own tools (shell, read, ...). The model then
+    answers with native tool_calls and no content at all. Without this the
+    reply looks empty even though the model did produce a full instruction.
+    """
+    if not calls:
+        return ""
+    call = calls[0]
+    name = str(call.get("name") or "").strip()
+    raw = str(call.get("arguments") or "").strip()
+    try:
+        args = json.loads(raw) if raw else {}
+    except Exception:
+        args = {"raw": raw}
+    if not isinstance(args, dict):
+        args = {"value": args}
+    if name in ("final", "answer"):
+        return json.dumps({"action": "final",
+                           "text": str(args.get("text") or "")}, ensure_ascii=False)
+    if not name:
+        return ""
+    return json.dumps({"action": "tool", "tool": name, "args": args,
+                       "thought": str(args.get("thought") or "native tool call")},
+                      ensure_ascii=False)
+
+
 def _stream_openai(meta: dict, key: str, base: str, model: str, messages: list[dict],
-                   on_delta) -> str:
+                   on_delta, should_stop=None) -> str:
     body = {"model": model, "messages": messages, "stream": True}
     _apply_output_cap(body, model)
     headers = {**_openai_headers(key, meta), "Accept": "text/event-stream"}
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
+    slots: dict[int, dict] = {}
     finish = "?"
     with _open_stream(f"{base}/chat/completions", body, headers) as response:
         for data in _sse_lines(response):
             if data == "[DONE]":
+                break
+            if should_stop and should_stop():
                 break
             try:
                 payload = json.loads(data)
@@ -702,14 +733,38 @@ def _stream_openai(meta: dict, key: str, base: str, model: str, messages: list[d
             if isinstance(content, str) and content:
                 text_parts.append(content)
                 on_delta(content, "content")
+            for piece in delta.get("tool_calls") or []:
+                slot = slots.setdefault(int(piece.get("index") or 0),
+                                        {"name": "", "arguments": ""})
+                func = piece.get("function") or {}
+                if piece.get("id"):
+                    slot["id"] = str(piece["id"])
+                if func.get("name"):
+                    slot["name"] += str(func["name"])
+                if func.get("arguments"):
+                    slot["arguments"] += str(func["arguments"])
+            legacy = delta.get("function_call") or {}
+            if legacy:
+                slot = slots.setdefault(0, {"name": "", "arguments": ""})
+                if legacy.get("name"):
+                    slot["name"] += str(legacy["name"])
+                if legacy.get("arguments"):
+                    slot["arguments"] += str(legacy["arguments"])
     text = "".join(text_parts)
+    calls = [slots[key] for key in sorted(slots)]
+    if calls:
+        native = _native_tool_text(calls)
+        if native and (not text or (finish == "tool_calls" and '"action"' not in text)):
+            text = native
     if not text:
+        if should_stop and should_stop():
+            return ""
         raise _empty_reply({"finish_reason": finish}, "".join(reasoning_parts))
     return text
 
 
 def _stream_anthropic(meta: dict, key: str, base: str, model: str, messages: list[dict],
-                      on_delta) -> str:
+                      on_delta, should_stop=None) -> str:
     system = ""
     convo = []
     for item in messages:
@@ -725,6 +780,8 @@ def _stream_anthropic(meta: dict, key: str, base: str, model: str, messages: lis
     parts: list[str] = []
     with _open_stream(f"{base}/messages", body, headers) as response:
         for data in _sse_lines(response):
+            if should_stop and should_stop():
+                break
             try:
                 payload = json.loads(data)
             except Exception:
@@ -741,12 +798,14 @@ def _stream_anthropic(meta: dict, key: str, base: str, model: str, messages: lis
                 on_delta(chunk, "content")
     text = "".join(parts)
     if not text:
+        if should_stop and should_stop():
+            return ""
         raise RuntimeError("the model returned nothing")
     return text
 
 
 def _stream_gemini(meta: dict, key: str, base: str, model: str, messages: list[dict],
-                   on_delta) -> str:
+                   on_delta, should_stop=None) -> str:
     system = "\n".join(m["content"] for m in messages if m["role"] == "system")
     contents = [{"role": "user" if m["role"] == "user" else "model",
                  "parts": [{"text": m["content"]}]}
@@ -759,6 +818,8 @@ def _stream_gemini(meta: dict, key: str, base: str, model: str, messages: list[d
     parts: list[str] = []
     with _open_stream(url, body, headers) as response:
         for data in _sse_lines(response):
+            if should_stop and should_stop():
+                break
             try:
                 payload = json.loads(data)
             except Exception:
@@ -777,6 +838,8 @@ def _stream_gemini(meta: dict, key: str, base: str, model: str, messages: list[d
                         on_delta(chunk, "content")
     text = "".join(parts)
     if not text:
+        if should_stop and should_stop():
+            return ""
         raise RuntimeError("the model returned nothing")
     return text
 
@@ -863,6 +926,21 @@ def _chat_openai(meta: dict, key: str, base: str, model: str, messages: list[dic
     text = msg.get("content")
     if isinstance(text, list):
         text = "".join(part.get("text", "") for part in text if isinstance(part, dict))
+    calls = []
+    for index, tool in enumerate(msg.get("tool_calls") or []):
+        func = tool.get("function") or {}
+        calls.append({"index": int(tool.get("index") or index),
+                      "name": str(func.get("name") or ""),
+                      "arguments": str(func.get("arguments") or "")})
+    legacy = msg.get("function_call") or {}
+    if legacy:
+        calls.append({"index": 0, "name": str(legacy.get("name") or ""),
+                      "arguments": str(legacy.get("arguments") or "")})
+    if calls:
+        native = _native_tool_text(calls)
+        finish = str(choice.get("finish_reason") or "")
+        if native and (not text or (finish == "tool_calls" and '"action"' not in text)):
+            text = native
     if not text:
         raise _empty_reply(choice, str(msg.get("reasoning_content") or ""))
     return str(text)
@@ -968,7 +1046,8 @@ def _cli_argv(meta: dict, model: str, convo: str) -> tuple[list[str], str | None
             for piece in tokens], None
 
 
-def _chat_cli(meta: dict, model: str, messages: list[dict], on_delta=None) -> str:
+def _chat_cli(meta: dict, model: str, messages: list[dict], on_delta=None,
+              should_stop=None) -> str:
     path = cli_path(meta)
     if not path:
         if ide_only(meta):
@@ -982,7 +1061,7 @@ def _chat_cli(meta: dict, model: str, messages: list[dict], on_delta=None) -> st
     argv = [path] + built
     try:
         if on_delta is not None:
-            return _chat_cli_stream(argv, on_delta)
+            return _chat_cli_stream(argv, on_delta, should_stop)
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=CLI_TIMEOUT,
                                   stdin=subprocess.DEVNULL, cwd=str(Path.home()),
@@ -1005,7 +1084,7 @@ def _chat_cli(meta: dict, model: str, messages: list[dict], on_delta=None) -> st
                 pass
 
 
-def _chat_cli_stream(argv: list[str], on_delta) -> str:
+def _chat_cli_stream(argv: list[str], on_delta, should_stop=None) -> str:
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=subprocess.DEVNULL, text=True, bufsize=1,
@@ -1016,6 +1095,9 @@ def _chat_cli_stream(argv: list[str], on_delta) -> str:
     started = time.time()
     assert proc.stdout is not None
     for line in proc.stdout:
+        if should_stop and should_stop():
+            proc.kill()
+            break
         collected.append(line)
         on_delta(line, "content")
         if time.time() - started > CLI_TIMEOUT:
@@ -1026,14 +1108,18 @@ def _chat_cli_stream(argv: list[str], on_delta) -> str:
     if not text:
         text = (proc.stderr.read() if proc.stderr else "").strip()
     if proc.returncode != 0 and not text:
+        if should_stop and should_stop():
+            return ""
         raise RuntimeError(f"the agent exited with {proc.returncode}")
     if not text:
+        if should_stop and should_stop():
+            return ""
         raise RuntimeError("the agent returned nothing")
     return text[:20000]
 
 
 def chat(messages: list[dict], pid: str | None = None,
-         system: str | None = None, on_delta=None) -> dict:
+         system: str | None = None, on_delta=None, should_stop=None) -> dict:
     data = _load()
     key = pid or data.get("active")
     meta = BY_ID.get(key or "")
@@ -1047,7 +1133,8 @@ def chat(messages: list[dict], pid: str | None = None,
 
     if meta["kind"] == "cli":
         return {"provider": meta["label"],
-                "text": _chat_cli(meta, _model_for(meta, entry), messages, on_delta)}
+                "text": _chat_cli(meta, _model_for(meta, entry), messages, on_delta,
+                                  should_stop)}
 
     api_key = _key_for(meta, entry)
     base = _base_for(meta, entry)
@@ -1058,11 +1145,14 @@ def chat(messages: list[dict], pid: str | None = None,
         raise RuntimeError("no api key")
     if on_delta is not None:
         if meta["kind"] == "anthropic":
-            text = _stream_anthropic(meta, api_key, base, model, messages, on_delta)
+            text = _stream_anthropic(meta, api_key, base, model, messages, on_delta,
+                                     should_stop)
         elif meta["kind"] == "gemini":
-            text = _stream_gemini(meta, api_key, base, model, messages, on_delta)
+            text = _stream_gemini(meta, api_key, base, model, messages, on_delta,
+                                  should_stop)
         else:
-            text = _stream_openai(meta, api_key, base, model, messages, on_delta)
+            text = _stream_openai(meta, api_key, base, model, messages, on_delta,
+                                  should_stop)
     elif meta["kind"] == "anthropic":
         text = _chat_anthropic(meta, api_key, base, model, messages)
     elif meta["kind"] == "gemini":

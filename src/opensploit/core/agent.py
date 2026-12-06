@@ -22,6 +22,8 @@ Rules:
   probes AND to run scripts the user asks you to execute.
 - Never emit tool-call markup (`DSML`, XML, `function_call` blocks). The only
   accepted reply is the JSON object above.
+- The gateway may list unrelated tools (shell, read, write, ...). They are not
+  available here: never call them. Only the tools in the catalogue below work.
 - Keep each tool call focused: small args, small results.
 - Inside a JSON string, every double quote must be escaped as \\" and every
   newline as \\n. A raw quote in `code` breaks the whole call. Prefer single
@@ -660,7 +662,13 @@ def run(session, mode: str, prompt: str, provider_id: str | None = None,
             "what you changed, and what is still unverified. Do not output JSON.")})
         body = ""
         try:
-            reply = providers.chat(messages, provider_id)
+            if should_stop and should_stop():
+                return finish({"agent": agent["label"], "text": "Stopped.",
+                               "steps": steps, "cancelled": True})
+            reply = providers.chat(messages, provider_id, should_stop=should_stop)
+            if should_stop and should_stop():
+                return finish({"agent": agent["label"], "text": "Stopped.",
+                               "steps": steps, "cancelled": True})
             body = str(reply.get("text") or "").strip()
         except Exception as exc:
             note("notice", level="err", text=f"final answer failed: {exc}")
@@ -695,8 +703,12 @@ def run(session, mode: str, prompt: str, provider_id: str | None = None,
         reply = None
         last_error = ""
         for attempt in range(4):
+            if should_stop and should_stop():
+                return finish({"agent": agent["label"], "text": "Stopped.",
+                               "steps": steps, "cancelled": True})
             try:
-                reply = providers.chat(messages, provider_id, on_delta=on_delta)
+                reply = providers.chat(messages, provider_id, on_delta=on_delta,
+                                       should_stop=should_stop)
                 break
             except Exception as exc:
                 last_error = str(exc)
@@ -712,6 +724,9 @@ def run(session, mode: str, prompt: str, provider_id: str | None = None,
                 if _sleep(2.0 + attempt * 2.0, should_stop):
                     return finish({"agent": agent["label"], "text": "Stopped.",
                                    "steps": steps, "cancelled": True})
+        if should_stop and should_stop():
+            return finish({"agent": agent["label"], "text": "Stopped.",
+                           "steps": steps, "cancelled": True})
         if reply is None:
             if not steps:
                 raise RuntimeError(last_error or "the provider returned no reply")
