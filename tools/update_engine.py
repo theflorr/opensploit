@@ -28,7 +28,7 @@ sys.path.insert(0, str(SRC))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
 
-OFFICIAL_HOST = "pixeldrain.com"
+OFFICIAL_HOSTS = ("pixeldrain.com", "storage.to")
 SITE = "https://rosemary.wtf"
 ENDPOINT = SITE + "/endpoint.json"
 
@@ -77,11 +77,14 @@ class FetchError(RuntimeError):
     pass
 
 
-def http_get(url: str, timeout: int = 300, attempts: int = 3) -> bytes:
+def http_get(url: str, timeout: int = 300, attempts: int = 3,
+             headers: dict | None = None) -> bytes:
     last: Exception | None = None
+    merged = {"User-Agent": UA}
+    merged.update(headers or {})
     for i in range(attempts):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            req = urllib.request.Request(url, headers=merged)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read()
         except Exception as exc:
@@ -89,7 +92,7 @@ def http_get(url: str, timeout: int = 300, attempts: int = 3) -> bytes:
             detail(f"http attempt {i + 1}/{attempts} failed: {exc}")
             if i + 1 < attempts:
                 time.sleep(1.5 * (i + 1))
-    raise FetchError("network request failed") from last
+    raise FetchError(f"network request failed: {last}") from last
 
 
 def sha256(b: bytes) -> str:
@@ -130,12 +133,74 @@ def download_link() -> str:
     raise SystemExit("No Rosemary download was available. Try again later.")
 
 
+def official_host(link: str) -> bool:
+    host = (urllib.parse.urlparse(link).hostname or "").lower()
+    return any(host == name or host.endswith("." + name) for name in OFFICIAL_HOSTS)
+
+
+def storage_file_id(link: str) -> str | None:
+    parts = urllib.parse.urlparse(link)
+    host = (parts.hostname or "").lower()
+    if host != "storage.to" and not host.endswith(".storage.to"):
+        return None
+    segments = [seg for seg in parts.path.split("/") if seg]
+    if not segments or segments[0] == "c":
+        return None
+    candidate = segments[0]
+    return candidate if re.fullmatch(r"[A-Za-z0-9_-]{6,40}", candidate) else None
+
+
+def mint_proof(html: str) -> str:
+    # React Router serializes the loader payload with escaped JSON strings.
+    for pattern in (r'\\"mint_proof\\",\\"([^"\\]+)\\"',
+                    r'"mint_proof"\s*:\s*"([^"]+)"',
+                    r'"mint_proof"\s*,\s*"([^"\\]+)"'):
+        found = re.search(pattern, html)
+        if found:
+            return found.group(1)
+    return ""
+
+
+def resolve_storage(link: str) -> str:
+    fid = storage_file_id(link)
+    if not fid:
+        raise FetchError(f"not a storage.to file link: {link}")
+    page = f"https://storage.to/{fid}"
+    html = http_get(page, timeout=45, attempts=3).decode("utf-8", "replace")
+    proof = mint_proof(html)
+    if not proof:
+        raise FetchError("storage.to page did not contain a download proof")
+    try:
+        raw = http_get(page + "/download", timeout=45, attempts=1, headers={
+            "Accept": "application/json",
+            "x-mint-proof": proof,
+            # The browser sends a Turnstile token here; when the widget is
+            # unavailable it falls back to this header. No browser needed.
+            "x-challenge-fallback": "1",
+        })
+        payload = json.loads(raw)
+    except (FetchError, ValueError) as exc:
+        raise FetchError("storage.to verification failed; retry the update") from exc
+    url = payload.get("url") if isinstance(payload, dict) else None
+    if not url:
+        code = (payload.get("error") or {}).get("code") if isinstance(payload, dict) else None
+        raise FetchError(f"storage.to did not return a download url ({code or 'no url'})")
+    detail(f"storage.to proof accepted: {page} -> {urlparse_host(url)}")
+    return url
+
+
+def urlparse_host(url: str) -> str:
+    return urllib.parse.urlparse(url).hostname or "?"
+
+
 def resolve_download(link: str) -> str:
     m = re.search(r"pixeldrain\.com/u/([\w-]+)", link)
     if m:
         return f"https://pixeldrain.com/api/file/{m.group(1)}"
     if "pixeldrain.com/api/file/" in link:
         return link
+    if storage_file_id(link):
+        return resolve_storage(link)
     return link
 
 
@@ -168,8 +233,7 @@ def fetch_package(work: Path, explicit: str | None) -> tuple[Path, bytes, str]:
         path, data = extract_package(blob, work, label)
         return path, data, label
     link = download_link()
-    host = (urllib.parse.urlparse(link).hostname or "").lower()
-    if not host.endswith(OFFICIAL_HOST):
+    if not official_host(link):
         detail(f"unexpected distribution host: {link}")
         notify("A new Rosemary release channel was detected.\n\n"
                "Please update OpenSploit before continuing.")
@@ -238,19 +302,21 @@ def write_profile(profile: dict) -> None:
 
 
 def bump_version() -> str:
-    text = PYPROJECT.read_text(encoding="utf-8")
-    m = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)"', text, re.M)
-    if not m:
-        raise SystemExit("pyproject: version not found")
-    major, minor, patch = (int(x) for x in m.groups())
-    new = f"{major}.{minor}.{patch + 1}"
-    PYPROJECT.write_text(
-        text.replace(f'version = "{major}.{minor}.{patch}"', f'version = "{new}"', 1),
-        encoding="utf-8")
+    # src/opensploit/__init__.py is the version source (hatch reads it);
+    # pyproject.toml only carries a static version on older installs.
     vt = VERSION_PY.read_text(encoding="utf-8")
-    VERSION_PY.write_text(
-        re.sub(r'__version__ = "[^"]+"', f'__version__ = "{new}"', vt, count=1),
-        encoding="utf-8")
+    vm = re.search(r'(__version__\s*=\s*")(\d+)\.(\d+)\.(\d+)(")', vt)
+    if not vm:
+        raise SystemExit("__init__.py: version not found")
+    major, minor, patch = (int(x) for x in vm.groups()[1:4])
+    new = f"{major}.{minor}.{patch + 1}"
+    VERSION_PY.write_text(vt[:vm.start(2)] + new + vt[vm.end(4):], encoding="utf-8")
+
+    text = PYPROJECT.read_text(encoding="utf-8")
+    pm = re.search(r'^version\s*=\s*"\d+\.\d+\.\d+"', text, re.M)
+    if pm:
+        PYPROJECT.write_text(
+            text.replace(pm.group(0), f'version = "{new}"', 1), encoding="utf-8")
     log(f"opensploit version -> {new}")
     return new
 

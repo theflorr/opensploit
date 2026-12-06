@@ -11,7 +11,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw "cargo not found. Install Rust from https://rustup.rs and reopen the shell."
 }
 
-$version = python -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])"
+$version = python -c "import sys;sys.path.insert(0,'src');import opensploit;print(opensploit.__version__)"
 Write-Host "[*] opensploit $version"
 
 if (-not $SkipWheel) {
