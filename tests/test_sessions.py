@@ -114,6 +114,59 @@ def thinking_persisted():
     assert last.get("thinking") == "because reasons", last
 
 
+def undo_last_generation():
+    sid = agent_store.new_session("scripter")["id"]
+    for row in ({"role": "user", "text": "u1"},
+                {"role": "tool", "name": "game_info", "detail": "ok"},
+                {"role": "agent", "text": "a1"},
+                {"role": "user", "text": "u2"},
+                {"role": "tool", "name": "run_lua", "detail": "ok"},
+                {"role": "agent", "text": "a2"}):
+        agent_store.append(sid, row, "scripter")
+    out = agent_store.undo(sid, "scripter", steps=1)
+    texts = [m.get("text") for m in out["messages"]["scripter"]
+             if m.get("role") in ("user", "agent")]
+    assert texts == ["u1", "a1", "u2"], texts
+    assert out["removed"] == 2, out
+
+
+def undo_last_user_message():
+    sid = agent_store.new_session("scripter")["id"]
+    agent_store.append(sid, {"role": "user", "text": "u1"}, "scripter")
+    agent_store.append(sid, {"role": "agent", "text": "a1"}, "scripter")
+    agent_store.append(sid, {"role": "user", "text": "u2"}, "scripter")
+    out = agent_store.undo(sid, "scripter", steps=1)
+    texts = [m.get("text") for m in out["messages"]["scripter"]]
+    assert texts == ["u1", "a1"], texts
+
+
+def undo_to_message():
+    sid = agent_store.new_session("scripter")["id"]
+    for row in ({"role": "user", "text": "u1"},
+                {"role": "tool", "name": "game_info", "detail": "ok"},
+                {"role": "agent", "text": "a1"},
+                {"role": "user", "text": "u2"}):
+        agent_store.append(sid, row, "scripter")
+    out = agent_store.undo(sid, "scripter", keep=0)
+    texts = [m.get("text") for m in out["messages"]["scripter"]]
+    assert texts == ["u1"], texts
+    assert out["removed"] == 3, out
+
+
+def workbench_persisted():
+    sid = agent_store.new_session("scripter")["id"]
+    agent_store.save_workbench(sid, "scripter", "print('hi')", "hud.lua")
+    stored = agent_store.get_session(sid)["workbench"]["scripter"]
+    assert stored["code"] == "print('hi')", stored
+    assert stored["name"] == "hud.lua", stored
+    other = agent_store.get_session(sid)["workbench"]["exploit"]
+    assert other == {"code": "", "name": None}, other
+    agent_store.save_workbench(sid, "exploit", "game:GetService('Players')")
+    both = agent_store.get_session(sid)["workbench"]
+    assert both["scripter"]["code"] == "print('hi')", both
+    assert both["exploit"]["code"].startswith("game:"), both
+
+
 def main() -> int:
     print("session naming")
     results = [
@@ -126,6 +179,10 @@ def main() -> int:
         check("other agent tool", other_agent_tool),
         check("memory comes from the stored transcript", memory_from_store),
         check("thinking is stored with the answer", thinking_persisted),
+        check("undo removes the last generation", undo_last_generation),
+        check("undo removes the last user message", undo_last_user_message),
+        check("undo can revert to a picked message", undo_to_message),
+        check("workbench is stored per chat", workbench_persisted),
     ]
     print("all checks passed" if all(results) else f"{results.count(False)} failed")
     return 0 if all(results) else 1

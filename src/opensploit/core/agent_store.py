@@ -69,6 +69,34 @@ def _count(messages: list, roles=("user", "agent")) -> int:
     return sum(1 for message in messages if message.get("role") in roles)
 
 
+def _workbenches(session: dict) -> dict:
+    stored = session.get("workbench")
+    out = {}
+    for mode in MODES:
+        entry = stored.get(mode) if isinstance(stored, dict) else None
+        if isinstance(entry, dict):
+            out[mode] = {"code": str(entry.get("code") or ""),
+                         "name": entry.get("name") or None}
+        else:
+            out[mode] = {"code": "", "name": None}
+    return out
+
+
+def save_workbench(sid: str, mode: str, code: str,
+                   name: str | None = None) -> dict:
+    data = _load()
+    session = data["sessions"].get(sid)
+    if not session:
+        raise KeyError("unknown session")
+    mode = mode if mode in MODES else "scripter"
+    benches = _workbenches(session)
+    benches[mode] = {"code": str(code or ""), "name": name or None}
+    session["workbench"] = benches
+    _save(data)
+    return {"id": sid, "mode": mode, "code": benches[mode]["code"],
+            "name": benches[mode]["name"]}
+
+
 def list_sessions() -> dict:
     data = _load()
     rows = []
@@ -115,6 +143,7 @@ def get_session(sid: str | None = None) -> dict:
     return {"id": sid, "title": session.get("title") or "chat",
             "mode": session.get("mode") or "scripter",
             "messages": threads,
+            "workbench": _workbenches(session),
             "counts": {mode: _count(threads[mode]) for mode in MODES}}
 
 
@@ -162,6 +191,51 @@ def clear(sid: str) -> dict:
     session["updated"] = time.time()
     _save(data)
     return get_session(sid)
+
+
+def undo(sid: str, mode: str = "scripter", steps: int = 1,
+         keep: int | None = None) -> dict:
+    """Drop trailing messages from one transcript.
+
+    With `keep`, everything after that message index is removed (the chosen
+    message stays). Without it, `steps` user/agent messages are removed along
+    with the tool rows that belong to them.
+    """
+    data = _load()
+    session = data["sessions"].get(sid)
+    if not session:
+        raise KeyError("unknown session")
+    threads = _threads(session)
+    mode = mode if mode in MODES else "scripter"
+    thread = threads[mode]
+    before = len(thread)
+    if keep is not None:
+        try:
+            cutoff = max(-1, min(len(thread) - 1, int(keep)))
+        except (TypeError, ValueError):
+            cutoff = len(thread) - 1
+        del thread[cutoff + 1:]
+    else:
+        try:
+            remaining = max(1, int(steps))
+        except (TypeError, ValueError):
+            remaining = 1
+        cutoff = len(thread)
+        while cutoff > 0 and remaining > 0:
+            cutoff -= 1
+            if thread[cutoff].get("role") in ("user", "agent"):
+                remaining -= 1
+        while cutoff > 0 and thread[cutoff - 1].get("role") == "tool":
+            cutoff -= 1
+        del thread[cutoff:]
+    threads[mode] = thread[-MAX_MESSAGES:]
+    session["messages"] = threads
+    session["updated"] = time.time()
+    _save(data)
+    result = get_session(sid)
+    result["removed"] = before - len(thread)
+    result["mode"] = mode
+    return result
 
 
 def delete(sid: str) -> dict:

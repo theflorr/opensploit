@@ -50,6 +50,49 @@ def main() -> int:
                       game_tools.clean_code("print(1)") == "print(1)")
     failures += check("script alias accepted",
                       game_tools.build_run_lua({"script": "print(1)"}) == "print(1)")
+    failures += check("command alias accepted",
+                      game_tools.build_run_lua({"command": "print(2)"}) == "print(2)")
+    quoted = game_tools.build_run_lua({"command": '"print(3)\\nprint(4)"'})
+    failures += check("quoted gateway code is decoded",
+                      quoted == "print(3)\nprint(4)", repr(quoted))
+    backtick = game_tools.build_run_lua({"command": "`local x = 1 return x`"})
+    failures += check("inline backticks stripped",
+                      backtick == "local x = 1 return x", repr(backtick))
+    fenced = game_tools.build_run_lua({"code": "```lua\nprint(5)\n```"})
+    failures += check("fenced code still stripped", fenced == "print(5)", repr(fenced))
+    escaped = game_tools.build_run_lua({"command": "local x=1\\nprint(x)"})
+    failures += check("escaped newlines decoded",
+                      escaped == "local x=1\nprint(x)", repr(escaped))
+    repaired = game_tools.repair_lua('local s = "a\nb" print(s)')
+    failures += check("raw newline inside a string repaired",
+                      repaired == 'local s = "a\\nb" print(s)', repr(repaired))
+    failures += check("execute tool is registered for every agent",
+                      all("execute" in game_tools.catalogue(mode)
+                          for mode in ("scripter", "exploit")))
+    failures += check("read tool is registered for every agent",
+                      all("read" in game_tools.catalogue(mode)
+                          for mode in ("scripter", "exploit")))
+    wrapped = game_tools.decode_gateway_calls(
+        "const r = await tools.run_lua({code: \"print('hi')\"}); return r")
+    failures += check("gateway JS wrapper decoded",
+                      wrapped == [{"tool": "run_lua",
+                                   "args": {"code": "print('hi')"}}], str(wrapped))
+    bracket = game_tools.decode_gateway_calls(
+        "const a = await tools[\"get_properties\"]({path: 'X', properties: ['A', 'B']})\n"
+        "const b = await tools.set_property({path: 'X', property: 'A', value: 2})\n"
+        "return b")
+    failures += check("bracket tool name and multiple calls decoded",
+                      bracket is not None and len(bracket) == 2
+                      and bracket[0]["tool"] == "get_properties"
+                      and bracket[0]["args"]["properties"] == ["A", "B"]
+                      and bracket[1]["args"]["value"] == 2, str(bracket))
+    failures += check("raw Luau is not mistaken for a wrapper",
+                      game_tools.decode_gateway_calls(
+                          "local tools = game:GetService('Players') return tools") is None)
+    failures += check("template literal argument decoded",
+                      game_tools.decode_gateway_calls(
+                          "return await tools.run_lua({code: `print('x')`})")
+                      == [{"tool": "run_lua", "args": {"code": "print('x')"}}])
     remote = game_tools.build_remote_info({"path": "ReplicatedStorage.X"})
     failures += check("remote_info handles RemoteFunction",
                       "set-only" in remote and "OnClientEvent" in remote
@@ -121,6 +164,18 @@ def main() -> int:
     failures += check("clipboard token rejected",
                       game_tools._read_clipboard_result("before", "other") is None)
     game_tools._clipboard_get = lambda: ""
+
+    ran: list[str] = []
+    real_run = game_tools.run
+    game_tools.run = lambda session, code, timeout=game_tools.POLL_SECONDS: (
+        ran.append(code) or {"ok": True, "data": "ran"})
+    dispatched = game_tools.call(None, "execute", {
+        "code": "const r = await tools.run_lua({code: \"print('hi')\"}); return r"},
+        "scripter")
+    game_tools.run = real_run
+    failures += check("execute dispatches a gateway wrapper to the inner tool",
+                      dispatched.get("ok") is True and ran == ["print('hi')"],
+                      f"{dispatched} {ran}")
 
     print()
     print("all checks passed" if failures == 0 else f"{failures} failed")

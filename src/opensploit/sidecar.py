@@ -596,8 +596,11 @@ class Controller:
                 agent_store.append(sid, {"role": "agent",
                                          "text": f"(run failed: {exc})"}, mode)
                 raise
-            agent_store.append(sid, {"role": "agent", "text": result.get("text", ""),
-                                     "thinking": result.get("thinking") or ""}, mode)
+            if cancel.is_set():
+                result["cancelled"] = True
+            else:
+                agent_store.append(sid, {"role": "agent", "text": result.get("text", ""),
+                                         "thinking": result.get("thinking") or ""}, mode)
             result["session_id"] = sid
             context = int(result.get("context") or 0)
             memory = int(result.get("memory") or 0)
@@ -642,8 +645,26 @@ class Controller:
             return agent_store.activate(str(params.get("id") or ""))
         if method == "agent.session.clear":
             return agent_store.clear(str(params.get("id") or ""))
+        if method == "agent.session.undo":
+            sid = str(params.get("id") or "")
+            mode = str(params.get("mode") or "scripter")
+            keep = params.get("keep")
+            if keep is not None:
+                try:
+                    keep = int(keep)
+                except (TypeError, ValueError):
+                    keep = None
+            try:
+                steps = int(params.get("steps") or 1)
+            except (TypeError, ValueError):
+                steps = 1
+            return agent_store.undo(sid, mode, steps=steps, keep=keep)
         if method == "agent.session.delete":
             return agent_store.delete(str(params.get("id") or ""))
+        if method == "agent.session.workbench":
+            return agent_store.save_workbench(
+                str(params.get("id") or ""), str(params.get("mode") or "scripter"),
+                str(params.get("code") or ""), params.get("name"))
         if method == "providers.list":
             return providers.list_providers()
         if method == "providers.set":

@@ -607,7 +607,8 @@ return out
 
 
 def build_read_script(args: dict) -> str:
-    path = str(args.get("path") or "")
+    path = str(args.get("path") or args.get("file_path")
+               or args.get("filePath") or "")
     return f"""
 local node = {_find(path)}
 local out = {{ name = node.Name, class = node.ClassName, path = node:GetFullName() }}
@@ -639,17 +640,340 @@ return out
 """
 
 
-_FENCE = re.compile(r"^\s*```(?:lua|luau)?\s*\n(.*?)\n```\s*$", re.S | re.I)
-
-
 def clean_code(text) -> str:
-    value = str(text or "")
-    match = _FENCE.match(value)
-    return match.group(1) if match else value
+    value = str(text or "").strip()
+    # Models wrap code in fences, inline backticks, or a JSON-quoted string.
+    # Luau sees those wrappers as source and fails on the first token.
+    fence = re.match(r"^```(?:lua|luau)?[ \t]*\n?(.*?)\n?```$", value, re.S | re.I)
+    if fence:
+        value = fence.group(1).strip()
+    else:
+        ticks = len(value) - len(value.lstrip("`"))
+        if ticks and len(value) >= ticks * 2 and value.endswith("`" * ticks):
+            value = value[ticks:-ticks].strip()
+    for opener in ('"', "'"):
+        if len(value) >= 2 and value[0] == opener and value[-1] == opener:
+            try:
+                decoded = json.loads(value)
+                if isinstance(decoded, str):
+                    value = decoded.strip()
+                break
+            except Exception:
+                value = value[1:-1]
+                break
+        elif len(value) >= 1 and value[0] == opener:
+            # Unterminated JSON string from a truncated tool argument.
+            value = value[1:]
+            break
+    if "\\n" in value and "\n" not in value and any(
+            token in value for token in ("local ", "game:", "print(", "for ", "if ")):
+        value = value.replace("\\n", "\n").replace("\\t", "\t")
+    return value
+
+
+def _escape_newlines_in_strings(code: str) -> str:
+    """Luau strings cannot span raw lines; escape newlines inside them."""
+    out: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(code):
+        char = code[index]
+        if quote is None and char == "-" and code[index:index + 2] == "--":
+            end = code.find("\n", index)
+            if end < 0:
+                out.append(code[index:])
+                break
+            out.append(code[index:end])
+            index = end
+            continue
+        if quote is not None:
+            if escaped:
+                out.append(char)
+                escaped = False
+            elif char == "\\":
+                out.append(char)
+                escaped = True
+            elif char == quote:
+                out.append(char)
+                quote = None
+            elif char == "\n":
+                out.append("\\n")
+            elif char != "\r":
+                out.append(char)
+        else:
+            if char in ('"', "'"):
+                quote = char
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def repair_lua(text) -> str:
+    return _escape_newlines_in_strings(clean_code(text))
+
+
+class _JsLiteral:
+    """Tiny JS literal reader for gateway tool arguments.
+
+    The gateway exposes a JavaScript `execute` tool, so the model sometimes
+    answers with `await tools.run_lua({...})` instead of raw Luau. Parsing the
+    literal lets us run the intended OpenSploit tool rather than feeding code
+    that JavaScript wrapper to the Luau compiler.
+    """
+
+    _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+    _NUMBER = re.compile(r"-?(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)")
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+
+    def _ws(self) -> None:
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            if char in " \t\r\n\f\v":
+                self.pos += 1
+            elif self.text.startswith("//", self.pos):
+                end = self.text.find("\n", self.pos)
+                self.pos = len(self.text) if end < 0 else end + 1
+            elif self.text.startswith("/*", self.pos):
+                end = self.text.find("*/", self.pos)
+                self.pos = len(self.text) if end < 0 else end + 2
+            else:
+                break
+
+    def _string(self) -> str:
+        quote = self.text[self.pos]
+        self.pos += 1
+        out: list[str] = []
+        while self.pos < len(self.text):
+            char = self.text[self.pos]
+            self.pos += 1
+            if char == quote:
+                return "".join(out)
+            if char != "\\":
+                out.append(char)
+                continue
+            if self.pos >= len(self.text):
+                break
+            esc = self.text[self.pos]
+            self.pos += 1
+            simple = {"n": "\n", "t": "\t", "r": "\r", "b": "\b",
+                      "f": "\f", "v": "\v", "0": "\0"}
+            if esc in simple:
+                out.append(simple[esc])
+            elif esc == "\n":
+                pass
+            elif esc == "x" and self.pos + 2 <= len(self.text):
+                try:
+                    out.append(chr(int(self.text[self.pos:self.pos + 2], 16)))
+                except ValueError:
+                    out.append(esc)
+                self.pos += 2
+            elif esc == "u" and self.pos < len(self.text):
+                if self.text[self.pos] == "{":
+                    end = self.text.find("}", self.pos)
+                    chunk = self.text[self.pos + 1:end if end > 0 else self.pos]
+                    self.pos = end + 1 if end > 0 else self.pos
+                else:
+                    chunk = self.text[self.pos:self.pos + 4]
+                    self.pos += 4
+                try:
+                    out.append(chr(int(chunk, 16)))
+                except ValueError:
+                    out.append(esc)
+            else:
+                out.append(esc)
+        raise ValueError("unterminated string")
+
+    def _key(self) -> str:
+        self._ws()
+        if self.pos < len(self.text) and self.text[self.pos] in "\"'`":
+            return self._string()
+        match = self._IDENT.match(self.text, self.pos)
+        if not match:
+            raise ValueError("expected key")
+        self.pos = match.end()
+        return match.group(0)
+
+    def value(self):
+        self._ws()
+        if self.pos >= len(self.text):
+            raise ValueError("unexpected end")
+        char = self.text[self.pos]
+        if char == "{":
+            return self._object()
+        if char == "[":
+            return self._array()
+        if char in "\"'`":
+            return self._string()
+        number = self._NUMBER.match(self.text, self.pos)
+        if number:
+            self.pos = number.end()
+            raw = number.group(0)
+            try:
+                if raw.lower().startswith(("-0x", "0x")):
+                    return int(raw, 16)
+                return float(raw) if ("." in raw or "e" in raw.lower()) else int(raw)
+            except ValueError:
+                return raw
+        word = self._IDENT.match(self.text, self.pos)
+        if not word:
+            raise ValueError("unexpected token")
+        self.pos = word.end()
+        name = word.group(0)
+        if name == "true":
+            return True
+        if name == "false":
+            return False
+        if name in ("null", "undefined", "NaN"):
+            return None
+        return name
+
+    def _object(self) -> dict:
+        self.pos += 1
+        out: dict = {}
+        while True:
+            self._ws()
+            if self.pos >= len(self.text):
+                raise ValueError("unterminated object")
+            if self.text[self.pos] == "}":
+                self.pos += 1
+                return out
+            if self.text.startswith("...", self.pos):
+                self.pos += 3
+                self.value()
+            else:
+                key = self._key()
+                self._ws()
+                if self.pos >= len(self.text) or self.text[self.pos] != ":":
+                    raise ValueError("expected colon")
+                self.pos += 1
+                out[key] = self.value()
+            self._ws()
+            if self.pos < len(self.text) and self.text[self.pos] == ",":
+                self.pos += 1
+                continue
+            if self.pos < len(self.text) and self.text[self.pos] == "}":
+                self.pos += 1
+                return out
+            raise ValueError("expected comma")
+
+    def _array(self) -> list:
+        self.pos += 1
+        out: list = []
+        while True:
+            self._ws()
+            if self.pos >= len(self.text):
+                raise ValueError("unterminated array")
+            if self.text[self.pos] == "]":
+                self.pos += 1
+                return out
+            out.append(self.value())
+            self._ws()
+            if self.pos < len(self.text) and self.text[self.pos] == ",":
+                self.pos += 1
+                continue
+            if self.pos < len(self.text) and self.text[self.pos] == "]":
+                self.pos += 1
+                return out
+            raise ValueError("expected comma")
+
+
+_GATEWAY_TOOL = re.compile(
+    r"\btools\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*([\"'`])([^\"'`]+)\2\s*\])\s*\(")
+_JS_MARKERS = re.compile(r"\b(?:await|const|let|var|return|=>)\b|=>")
+
+
+def _paren_body(text: str, open_at: int) -> str:
+    depth = 0
+    index = open_at
+    quote = None
+    escaped = False
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_at + 1:index]
+        index += 1
+    raise ValueError("unbalanced call")
+
+
+def decode_gateway_calls(code) -> list[dict] | None:
+    """Extract `tools.<name>({...})` invocations from a JS execute wrapper."""
+    text = str(code or "")
+    if not text.strip():
+        return None
+    if not _GATEWAY_TOOL.search(text) or not _JS_MARKERS.search(text):
+        return None
+    calls: list[dict] = []
+    for match in _GATEWAY_TOOL.finditer(text):
+        name = (match.group(1) or match.group(3) or "").strip()
+        if not name:
+            continue
+        try:
+            body = _paren_body(text, match.end() - 1)
+        except ValueError:
+            return None
+        args: dict = {}
+        if body.strip():
+            try:
+                parsed = _JsLiteral(body).value()
+            except Exception:
+                return None
+            if isinstance(parsed, dict):
+                args = parsed
+            elif parsed is not None and not isinstance(parsed, (list, str)):
+                return None
+        calls.append({"tool": name, "args": args})
+    return calls or None
+
+
+def _run_gateway_calls(session, calls: list[dict], mode: str,
+                       context: dict | None, depth: int = 0) -> dict:
+    if depth > 4:
+        return {"ok": False, "error": "gateway tool wrapper nested too deeply"}
+    results = []
+    for entry in calls:
+        name = str(entry.get("tool") or "")
+        args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
+        if name in ("execute", "run_lua") and depth < 2:
+            nested = decode_gateway_calls(args.get("code") or args.get("command")
+                                          or args.get("script"))
+            if nested:
+                result = _run_gateway_calls(session, nested, mode, context, depth + 1)
+                results.append(result)
+                if not result.get("ok"):
+                    return result
+                continue
+        result = call(session, name, args, mode, context)
+        results.append(result)
+        if not result.get("ok"):
+            return {"ok": False, "error": result.get("error") or f"{name} failed",
+                    "data": results}
+    if not results:
+        return {"ok": False, "error": "the gateway wrapper had no tool calls"}
+    if len(results) == 1:
+        return results[0]
+    return {"ok": True, "data": results}
 
 
 def build_run_lua(args: dict) -> str:
-    code = clean_code(args.get("code") or args.get("script") or args.get("luau"))
+    code = repair_lua(args.get("code") or args.get("script") or args.get("luau")
+                      or args.get("command"))
     if not code.strip():
         raise ValueError("code is required")
     return code
@@ -722,6 +1046,10 @@ TOOLS: list[dict] = [
      "args": {"path": "instance path", "properties": "list of property names"},
      "build": build_get_properties,
      "help": "read properties from one instance"},
+    {"name": "set_property", "agents": ["scripter", "exploit"],
+     "args": {"path": "instance path", "property": "property name", "value": "new value"},
+     "build": build_set_property,
+     "help": "write one property on an instance and return its new value"},
     {"name": "gui_properties", "agents": ["scripter"],
      "args": {"path": "gui instance path"},
      "build": lambda a: build_get_properties({**a, "properties": [
@@ -759,6 +1087,14 @@ TOOLS: list[dict] = [
      "args": {"code": "Luau script; return a value to see it"},
      "build": build_run_lua,
      "help": "run a short probe or side script in the client; use the workbench for main work"},
+    {"name": "execute", "agents": ["scripter", "exploit"],
+     "args": {"code": "Luau script to execute (alias of run_lua)"},
+     "build": build_run_lua,
+     "help": "execute Luau code in the client; same transport as run_lua"},
+    {"name": "read", "agents": ["scripter", "exploit"],
+     "args": {"path": "script instance path (alias of read_script)"},
+     "build": build_read_script,
+     "help": "read a script's source; same tool as read_script"},
     {"name": "workbench_write", "agents": ["scripter", "exploit"],
      "args": {"code": "complete Luau for the user's editor"},
      "build": lambda args: "",
@@ -774,6 +1110,12 @@ TOOLS: list[dict] = [
      "build": lambda args: "",
      "help": "execute the current workbench buffer and return its value"},
 ]
+
+# Every tool is available to every agent. The per-tool "agents" field is kept
+# for compatibility with older profiles, but is normalized here.
+ALL_AGENTS = ("scripter", "exploit")
+for _tool in TOOLS:
+    _tool["agents"] = list(ALL_AGENTS)
 
 BY_NAME = {t["name"]: t for t in TOOLS}
 
@@ -820,12 +1162,20 @@ def _other_agent_messages(args: dict, mode: str, context: dict | None) -> dict:
 
 def call(session, name: str, args: dict, mode: str, context: dict | None = None) -> dict:
     tool = BY_NAME.get(name)
-    if not tool or mode not in tool["agents"]:
+    if not tool:
+        return {"ok": False, "error": f"unknown tool '{name}'"}
+    if mode not in tool["agents"]:
         return {"ok": False, "error": f"tool '{name}' is not available to the {mode} agent"}
     if not isinstance(args, dict):
         args = {}
     if name == "other_agent_messages":
         return _other_agent_messages(args, mode, context)
+    if name in ("execute", "run_lua"):
+        source = args.get("code") or args.get("command") or args.get("script") \
+            or args.get("luau") or args.get("value")
+        wrapped = decode_gateway_calls(source) or decode_gateway_calls(clean_code(source))
+        if wrapped:
+            return _run_gateway_calls(session, wrapped, mode, context)
     try:
         code = tool["build"](args)
     except Exception as exc:

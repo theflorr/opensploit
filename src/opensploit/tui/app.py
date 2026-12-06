@@ -588,6 +588,7 @@ class ProviderPicker(ModalScreen[dict | None]):
                 rows.append({
                     "kind": "provider",
                     "id": row["id"],
+                    "label": row["label"],
                     "provider": row,
                     "state": state,
                 })
@@ -958,6 +959,7 @@ class ProviderPicker(ModalScreen[dict | None]):
                 if choice.get("action") == "model":
                     model_val = choice.get("model", "")
                     self._apply_model(model_val)
+                    self.dismiss(None)
                 elif choice.get("action") == "suggest":
                     sug_pid = choice.get("provider")
                     if sug_pid:
@@ -1169,6 +1171,35 @@ class SessionModal(ModalScreen[dict | None]):
         if index is None or index >= len(self.session_rows):
             return
         self.dismiss({"action": "delete", "id": self.session_rows[index]["id"]})
+
+    def key_escape(self) -> None:
+        self.dismiss(None)
+
+
+class UndoModal(ModalScreen[dict | None]):
+    def __init__(self, rows: list[dict]) -> None:
+        super().__init__()
+        self.rows = rows
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(Text("UNDO - revert to a message", style=f"bold {AMBER}"))
+            if self.rows:
+                yield ListView(*[
+                    ListItem(Static(Text(
+                        f"{row['label']:<7} {row['snippet']}", style=INK_MUTED)))
+                    for row in self.rows
+                ], id="undo-list")
+            else:
+                yield Static(Text("nothing to undo", style=INK_FAINT))
+                yield ListView(id="undo-list")
+            yield Static(Text("enter revert here · esc cancel", style=INK_FAINT))
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        index = event.list_view.index
+        if index is None or index < 0 or index >= len(self.rows):
+            return
+        self.dismiss({"index": self.rows[index]["index"]})
 
     def key_escape(self) -> None:
         self.dismiss(None)
@@ -1688,6 +1719,8 @@ class OpenSploitApp(App):
         self._history: dict[str, list[str]] = {"scripter": [], "exploit": []}
         self._hist_pos: dict[str, int] = {"scripter": 0, "exploit": 0}
         self.script_names: dict[str, str] = {}
+        self._bench_timers: dict[str, object] = {}
+        self._bench_ready = False
         self._engine_down = False
         self._attaching = False
         self._booted = False
@@ -1966,8 +1999,9 @@ class OpenSploitApp(App):
             return
         mode = payload.get("mode") if payload.get("mode") in ("scripter", "exploit") else "scripter"
         view = self.query_one(f"#agent-{mode}", AgentView)
+        # Preserve any prose the model streamed before it emitted the call.
+        view.flush_stream()
         view.add_tool(payload)
-        view.reset_stream(keep_thought=True)
 
     def _event_agent_notice(self, payload: dict) -> None:
         text = str((payload or {}).get("text") or "").strip()
@@ -2001,13 +2035,19 @@ class OpenSploitApp(App):
                 area.scroll_to(y=max(0, row - 2), animate=False)
         except Exception:
             pass
+        name = None
         try:
             bench = self.query_one(f"#workbench-{mode}", Workbench)
             if not bench.filename:
                 bench.set_name("agent.lua" if mode == "scripter" else "agent-exploit.lua")
             bench.note_agent()
+            name = bench.filename
         except Exception:
             pass
+        if self.session_id:
+            sid = self.session_id
+            self.run_worker(
+                lambda: self._persist_workbench(sid, mode, code, name), thread=True)
 
     def _event_clients(self, payload: dict) -> None:
         clients = list((payload or {}).get("clients") or [])
@@ -2342,10 +2382,72 @@ class OpenSploitApp(App):
         threads = session.get("messages") or {}
         if isinstance(threads, list):
             threads = {"scripter": threads, "exploit": []}
+        benches = session.get("workbench") or {}
+        if not isinstance(benches, dict):
+            benches = {}
+        self._bench_ready = False
         for mode in ("scripter", "exploit"):
             view = self.query_one(f"#agent-{mode}", AgentView)
             view.load(threads.get(mode) or [])
+            stored = benches.get(mode) if isinstance(benches.get(mode), dict) else {}
+            code = str((stored or {}).get("code") or "")
+            name = (stored or {}).get("name")
+            try:
+                area = self.query_one(f"#code-{mode}", TextArea)
+                bench = self.query_one(f"#workbench-{mode}", Workbench)
+            except Exception:
+                continue
+            if code.strip():
+                if area.text != code:
+                    area.load_text(code)
+                bench.set_name(str(name) if name else f"{mode}.lua")
+            else:
+                if area.text != STARTER_LUA:
+                    area.load_text(STARTER_LUA)
+                bench.set_name("hello.lua")
+            bench.mark_saved()
+        self._bench_ready = True
         self.sub_title = session.get("title") or ""
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        ident = event.text_area.id or ""
+        if not ident.startswith("code-") or not self.session_id or not self._bench_ready:
+            return
+        mode = ident.split("-", 1)[1]
+        if mode not in ("scripter", "exploit"):
+            return
+        previous = self._bench_timers.pop(mode, None)
+        if previous is not None:
+            try:
+                previous.stop()
+            except Exception:
+                pass
+        self._bench_timers[mode] = self.set_timer(
+            0.9, lambda m=mode: self._queue_bench_save(m))
+
+    def _queue_bench_save(self, mode: str) -> None:
+        self._bench_timers.pop(mode, None)
+        sid = self.session_id
+        if not sid:
+            return
+        try:
+            area = self.query_one(f"#code-{mode}", TextArea)
+            bench = self.query_one(f"#workbench-{mode}", Workbench)
+            code = area.text
+            name = bench.filename
+        except Exception:
+            return
+        self.run_worker(lambda: self._persist_workbench(sid, mode, code, name),
+                        thread=True)
+
+    def _persist_workbench(self, sid: str, mode: str, code: str,
+                           name: str | None) -> None:
+        try:
+            self.sidecar.call("agent.session.workbench",
+                              {"id": sid, "mode": mode, "code": code,
+                               "name": name}, timeout=15)
+        except Exception as exc:
+            self.call_from_thread(self.log_line, f"workbench save: {exc}", "err")
 
     def on_key(self, event) -> None:
         if event.key not in ("up", "down"):
@@ -2404,6 +2506,13 @@ class OpenSploitApp(App):
             self.action_chats()
         elif command == "clear":
             self.run_worker(self._clear_chat, thread=True)
+        elif command == "undo":
+            if arg.isdigit() and int(arg) > 0:
+                self.run_worker(lambda: self._undo(mode, steps=int(arg)), thread=True)
+            else:
+                self.run_worker(lambda: self._open_undo(mode), thread=True)
+        elif command == "undov2":
+            self.run_worker(lambda: self._undo(mode, steps=1), thread=True)
         elif command == "stop":
             self.run_worker(lambda: self._stop_agent(mode), thread=True)
         elif command in ("clients", "target"):
@@ -2421,10 +2530,11 @@ class OpenSploitApp(App):
         elif command in ("help", "?"):
             self.query_one(f"#agent-{mode}", AgentView).add_answer(
                 "**commands**: `/new` new chat · `/chats` switch · `/clients` "
-                "pick a target · `/clear` clear this transcript · `/stop` cancel "
-                "the running turn · `/settings` config · `/update` check the "
-                "engine · `/diagnostics` core report · `/storage` local data · "
-                "`/mode scripter|exploit`\n\n"
+                "pick a target · `/clear` clear this transcript · `/undo` pick a "
+                "message to revert to · `/undo N` revert N turns · `/undov2` revert "
+                "the last message instantly · `/stop` cancel the running turn · "
+                "`/settings` config · `/update` check the engine · `/diagnostics` "
+                "core report · `/storage` local data · `/mode scripter|exploit`\n\n"
                 "**keys**: `ctrl+r` run · `ctrl+s` save · `ctrl+o` open · "
                 "`ctrl+a` attach · `ctrl+p` providers · `ctrl+t` target client · "
                 "`ctrl+,` settings · `ctrl+b` swap · `ctrl+l` logs · "
@@ -2450,6 +2560,60 @@ class OpenSploitApp(App):
     def _cleared(self) -> None:
         for mode in ("scripter", "exploit"):
             self.query_one(f"#agent-{mode}", AgentView).clear()
+
+    def _open_undo(self, mode: str) -> None:
+        try:
+            session = self.sidecar.call("agent.session.get", {"id": self.session_id})
+        except Exception as exc:
+            self.call_from_thread(self.log_line, f"undo: {exc}", "err")
+            return
+        thread = ((session.get("messages") or {}).get(mode)) or []
+        self.call_from_thread(self._show_undo, mode, thread)
+
+    def _show_undo(self, mode: str, thread: list[dict]) -> None:
+        rows: list[dict] = []
+        for index in range(len(thread) - 1, -1, -1):
+            message = thread[index]
+            role = str(message.get("role") or "")
+            if role not in ("user", "agent"):
+                continue
+            text = str(message.get("text") or message.get("detail") or "").strip()
+            rows.append({"index": index,
+                         "label": "YOU" if role == "user" else "AGENT",
+                         "snippet": " ".join(text.split())[:60] or "(empty)"})
+            if len(rows) >= 30:
+                break
+        if not rows:
+            self.notify("nothing to undo", timeout=2)
+            return
+
+        def done(choice: dict | None) -> None:
+            if not choice:
+                return
+            self.run_worker(
+                lambda: self._undo(mode, keep=choice["index"]), thread=True)
+
+        self._push_modal(UndoModal(rows), done)
+
+    def _undo(self, mode: str, steps: int = 1, keep: int | None = None) -> None:
+        if mode in self._busy_modes:
+            try:
+                self.sidecar.call("agent.cancel", {"mode": mode})
+            except Exception:
+                pass
+        params = {"id": self.session_id, "mode": mode}
+        if keep is not None:
+            params["keep"] = keep
+        else:
+            params["steps"] = steps
+        try:
+            session = self.sidecar.call("agent.session.undo", params)
+            self.call_from_thread(self._open_session, session)
+            removed = int(session.get("removed") or 0)
+            self.call_from_thread(self.log_line,
+                                  f"undo: reverted {removed} message(s) in {mode}")
+        except Exception as exc:
+            self.call_from_thread(self.log_line, f"undo: {exc}", "err")
 
     def _send(self, mode: str, prompt: str) -> None:
         if mode not in ("scripter", "exploit"):
@@ -2487,9 +2651,13 @@ class OpenSploitApp(App):
 
     def _agent_done(self, mode: str, result: dict) -> None:
         view = self.query_one(f"#agent-{mode}", AgentView)
-        view.finish_answer(str((result or {}).get("text") or "(no answer)"),
-                           thinking=str((result or {}).get("thinking") or ""))
+        cancelled = bool((result or {}).get("cancelled"))
+        if not cancelled:
+            view.finish_answer(str((result or {}).get("text") or "(no answer)"),
+                               thinking=str((result or {}).get("thinking") or ""))
         view.set_busy(False)
+        if cancelled:
+            view.hint("stopped")
         self._busy_modes.discard(mode)
         self._dirty.discard(mode)
         self._set_running(bool(self._busy_modes))
@@ -2907,21 +3075,25 @@ class OpenSploitApp(App):
         self.notify(f"cleared {_human_bytes(removed)}", timeout=2)
         self.run_worker(self._open_settings, thread=True)
 
-    def action_quit(self) -> None:
-        dirty = [mode for mode in ("scripter", "exploit")
-                 if self.query_one(f"#workbench-{mode}", Workbench).dirty]
-        if not dirty:
-            self.exit()
+    def _flush_workbenches(self) -> None:
+        sid = self.session_id
+        if not sid:
             return
+        for mode in ("scripter", "exploit"):
+            try:
+                area = self.query_one(f"#code-{mode}", TextArea)
+                bench = self.query_one(f"#workbench-{mode}", Workbench)
+                self.sidecar.call("agent.session.workbench",
+                                  {"id": sid, "mode": mode, "code": area.text,
+                                   "name": bench.filename}, timeout=15)
+            except Exception:
+                pass
 
-        def confirmed(ok: bool | None) -> None:
-            if ok:
-                self.exit()
-
-        self.push_screen(ConfirmModal(
-            "UNSAVED WORK",
-            f"{', '.join(dirty)} has unsaved changes. Quit without saving?"),
-            confirmed)
+    def action_quit(self) -> None:
+        # The workbench now lives with the chat, so flush any pending edit and
+        # exit without an unsaved-work prompt.
+        self._flush_workbenches()
+        self.exit()
 
     def on_unmount(self) -> None:
         threading.Thread(target=self.sidecar.stop, daemon=True).start()

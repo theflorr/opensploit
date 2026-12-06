@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from typing import Iterable
 
@@ -30,6 +31,21 @@ RULE = "#262119"
 def _short(text: str, limit: int = 220) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "..."
+
+
+_JSON_CALL = re.compile(r'(?:`{3,}\s*(?:json)?\s*)?\{\s*"(?:action|tool|thought)"',
+                        re.I | re.S)
+_FENCE_TAIL = re.compile(r"`{3,}\s*(?:json)?\s*$", re.I)
+
+
+def stream_prose(text: str) -> str:
+    """Return the plain prose a streamed reply wrote before its JSON call."""
+    value = str(text or "")
+    match = _JSON_CALL.search(value)
+    if match:
+        value = value[:match.start()]
+    value = _FENCE_TAIL.sub("", value)
+    return value.strip()
 
 
 _JSON_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\", "/": "/",
@@ -388,6 +404,24 @@ class AgentView(Vertical):
     def buffer(self, text: str, thinking: str) -> None:
         self._stream_text += text
         self._stream_think += thinking
+
+    def flush_stream(self) -> None:
+        """Keep the prose a model streamed before it switched to a tool call.
+
+        `reset_stream` clears the live buffer, which used to delete any text
+        the model wrote ahead of its JSON tool call. This moves that prose into
+        the transcript first, dropping only the JSON payload itself.
+        """
+        prose = stream_prose(self._stream_text)
+        if prose:
+            entry = {"role": "agent", "text": prose}
+            self.entries.append(entry)
+            if self._stream is not None:
+                self._render_entry(entry, include_header=self._turn_header is None,
+                                   include_thought=False)
+                self._turn_header = None
+                self._drop_empty_if_needed()
+        self.reset_stream(keep_thought=True)
 
     def set_stream(self, text: str, thinking: str) -> None:
         self._stream_text = text

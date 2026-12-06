@@ -277,10 +277,12 @@ def main() -> int:
 
     scripter_tools = game_tools.catalogue("scripter")
     exploit_tools = game_tools.catalogue("exploit")
-    failures += check("scripter has gui tools", "gui_tree" in scripter_tools)
-    failures += check("scripter has no fire_remote", "fire_remote" not in scripter_tools)
-    failures += check("exploit has fire_remote", "fire_remote" in exploit_tools)
-    failures += check("exploit has no gui_properties", "gui_properties" not in exploit_tools)
+    for name in ("gui_tree", "gui_properties", "fire_remote", "remote_events",
+                 "remote_info", "workbench_write", "run_lua", "execute", "set_property"):
+        failures += check(f"scripter has {name}", name in scripter_tools)
+        failures += check(f"exploit has {name}", name in exploit_tools)
+    failures += check("both agents see the whole catalogue",
+                      scripter_tools == exploit_tools)
 
     dsml = (
         "<\uff5c\uff5cDSML\uff5c\uff5c calls>\n"
@@ -476,9 +478,38 @@ def main() -> int:
     failures += check("cancelled reply is short", stopped.get("text") == "Stopped.",
                       str(stopped.get("text")))
 
+    attempts: list[str] = []
+
+    def compile_then_ok(session, name, args, mode, context=None):
+        code = str(args.get("code") or "")
+        attempts.append(code)
+        if "\\n" in code and "\n" not in code:
+            return {"ok": True, "data": "fixed"}
+        return {"ok": False, "error": "compile error: malformed string"}
+
+    turns = {"n": 0}
+
+    def compile_chat(messages, pid=None, system=None, on_delta=None, should_stop=None):
+        turns["n"] += 1
+        if turns["n"] > 1:
+            return {"text": json.dumps({"action": "final", "text": "fixed"})}
+        return {"text": json.dumps({"action": "tool", "tool": "execute",
+                                    "args": {"command": 'local s = "a\nb"'}})}
+
+    providers.chat = compile_chat
+    game_tools.call = compile_then_ok
+    repaired = agent.run(FakeSession(), "scripter", "fix it",
+                         emit=lambda kind, payload: None)
+    failures += check("compile error retried with repaired Lua",
+                      len(attempts) == 2 and repaired["steps"][0]["ok"] is True,
+                      str(attempts))
+    failures += check("repaired code has escaped newline",
+                      len(attempts) == 2 and "\\n" in attempts[1], str(attempts))
+
     game_tools.call = real_call
-    guard = game_tools.call(FakeSession(), "fire_remote", {}, "scripter")
-    failures += check("guard blocks cross-agent tool", guard["ok"] is False, guard["error"])
+    guard = game_tools.call(FakeSession(), "no_such_tool", {}, "scripter")
+    failures += check("unknown tool is still rejected", guard["ok"] is False,
+                      str(guard.get("error")))
 
     print()
     print("all checks passed" if failures == 0 else f"{failures} check(s) failed")

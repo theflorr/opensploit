@@ -224,12 +224,14 @@ async def main() -> int:
               type(picker).__name__)
         if isinstance(picker, ProviderPicker):
             labels = [row["label"] for row in picker._rows]
-            check("sections present", labels[:1] == ["SUBSCRIPTION"] and "API" in labels
-                  and "LOCAL" in labels, str(labels[:4]))
+            check("sections present",
+                  "SUBSCRIPTION & CLI" in labels and "API KEY PROVIDERS" in labels
+                  and "LOCAL ENDPOINTS" in labels, str(labels[:5]))
             index = next(i for i, row in enumerate(picker._rows)
                          if row["kind"] == "provider" and row["id"] == "fake")
-            picker._choose(index)
-            await pilot.pause(1.0)
+            picker._select_provider(picker._rows[index]["provider"])
+            picker._open_model_picker()
+            await pilot.pause(1.2)
             model_picker = app.screen
             check("model list follows the provider", isinstance(model_picker, ModelPicker),
                   type(model_picker).__name__)
@@ -246,6 +248,9 @@ async def main() -> int:
                 check("choosing a model persists it",
                       bool(sets) and sets[-1][1].get("model") == "gpt-5.2",
                       str(sets[-1] if sets else None))
+                if isinstance(app.screen, ProviderPicker):
+                    app.screen.dismiss(None)
+                    await pilot.pause(0.6)
 
         labels = [tab.label.plain for tab in app.query("Tab")]
         check("agent tabs read exploiter", "exploiter" in labels and "exploit" not in labels,
@@ -309,6 +314,15 @@ async def main() -> int:
         after_tool = len(list(view.transcript.query(ThoughtBlock)))
         check("reasoning survives tool calls", after_tool == before_tool,
               f"{before_tool} -> {after_tool}")
+        view.buffer("Checking the player list first.\n"
+                    '{"action": "tool", "tool": "game_info", "args": {}}', "")
+        view.flush_stream()
+        prose = [str(e.get("text") or "") for e in view.entries
+                 if e.get("role") == "agent"]
+        check("prose before a tool call is kept",
+              "Checking the player list first." in prose, str(prose)[-120:])
+        check("tool json is not kept as prose",
+              not any('"action"' in text for text in prose), str(prose)[-120:])
         live = view._thought
         view.finish_answer("the answer after tools",
                            thinking="live reasoning while streaming")
@@ -356,8 +370,9 @@ async def main() -> int:
                       if row["kind"] == "provider" and row["id"] == "fake"), None)
         check("provider row found", index is not None, str(picker._rows[:3]))
         if index is not None:
-            picker._choose(index)
-            await pilot.pause(0.9)
+            picker._select_provider(picker._rows[index]["provider"])
+            picker._open_model_picker()
+            await pilot.pause(1.0)
             check("model picker follows", isinstance(app.screen, ModelPicker),
                   type(app.screen).__name__)
             if isinstance(app.screen, ModelPicker):
@@ -384,6 +399,23 @@ async def main() -> int:
               == "## live\n- one")
         check("tool JSON has no answer text",
               partial_json_text('{"action":"tool","tool":"x"}') is None)
+
+        app._open_session({"id": "with-bench", "title": "with-bench",
+                           "messages": {"scripter": [], "exploit": []},
+                           "workbench": {
+                               "scripter": {"code": "-- restored\nprint(1)",
+                                            "name": "saved.lua"},
+                               "exploit": {"code": "", "name": None}}})
+        await pilot.pause(0.8)
+        check("workbench code restored from the chat",
+              app.query_one("#code-scripter").text == "-- restored\nprint(1)",
+              app.query_one("#code-scripter").text[:40])
+        check("workbench name restored from the chat",
+              app.query_one("#workbench-scripter", Workbench).filename == "saved.lua",
+              str(app.query_one("#workbench-scripter", Workbench).filename))
+        check("empty workbench falls back to the starter",
+              "Hello, World!" in app.query_one("#code-exploit").text,
+              app.query_one("#code-exploit").text[:40])
 
         prompt.focus()
         await pilot.press("up")
@@ -445,8 +477,8 @@ async def main() -> int:
         app.query_one("#code-scripter").load_text("-- keep me")
         app.action_new_chat()
         await pilot.pause(1.0)
-        check("new chat keeps unsaved work",
-              "keep me" in app.query_one("#code-scripter").text,
+        check("new chat starts a fresh workbench",
+              "Hello, World!" in app.query_one("#code-scripter").text,
               app.query_one("#code-scripter").text[:40])
 
         app.query_one("#code-scripter").focus()
@@ -515,23 +547,26 @@ async def main() -> int:
         await pilot.press("ctrl+p")
         await pilot.pause(0.9)
         if type(app.screen).__name__ == "ProviderPicker":
-            await pilot.press("ctrl+k")
-            await pilot.pause(0.5)
-            from opensploit.tui.app import PromptModal
-
-            check("key dialog opens", isinstance(app.screen, PromptModal),
-                  type(app.screen).__name__)
-            if isinstance(app.screen, PromptModal):
-                field = app.screen.query_one("#prompt-value")
-                check("key field is masked", bool(field.password))
-                field.value = "sk-test-123"
-                await pilot.press("enter")
-                await pilot.pause(1.2)
+            current = app.screen
+            fake = next((row["provider"] for row in current._rows
+                         if row["kind"] == "provider" and row["id"] == "fake"), None)
+            if fake is not None:
+                current._select_provider(fake)
+                await pilot.pause(0.2)
+            current.action_focus_key()
+            await pilot.pause(0.3)
+            field = current.query_one("#input-api-key")
+            check("key field is masked", bool(field.password))
+            field.value = "sk-test-123"
+            await pilot.pause(0.2)
+            current._save_key_for_current()
+            await pilot.pause(1.2)
             keys = [c for c in sidecar.calls if c[0] == "providers.set"
                     and c[1].get("api_key")]
             check("api key reaches the engine", bool(keys),
                   str(keys[-1] if keys else None))
-            await pilot.press("escape")
+            current.action_close()
+            await pilot.pause(0.4)
             await pilot.pause(0.3)
 
         app._busy_modes.add("scripter")
@@ -568,15 +603,17 @@ async def main() -> int:
 
         app.query_one("#code-scripter").load_text("-- unsaved edit\nprint('x')")
         await pilot.pause(0.3)
-        app.action_quit()
-        await pilot.pause(0.5)
+        app._flush_workbenches()
+        await pilot.pause(0.3)
         from opensploit.tui.app import ConfirmModal
 
-        check("quit warns about unsaved work",
-              isinstance(app.screen, ConfirmModal), type(app.screen).__name__)
-        await pilot.press("n")
-        await pilot.pause(0.3)
-        check("cancel keeps the app open", isinstance(app.screen, ConfirmModal) is False)
+        flushed = [c for c in sidecar.calls if c[0] == "agent.session.workbench"
+                   and "unsaved edit" in str(c[1].get("code") or "")]
+        check("quit flushes the workbench into the chat", bool(flushed),
+              str(flushed)[-90:])
+        check("quit no longer prompts about unsaved work",
+              isinstance(app.screen, ConfirmModal) is False,
+              type(app.screen).__name__)
         app.query_one("#code-scripter").load_text("-- saved again\n")
 
         for _ in range(2):

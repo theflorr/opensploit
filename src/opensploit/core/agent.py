@@ -28,6 +28,8 @@ Rules:
 - Inside a JSON string, every double quote must be escaped as \\" and every
   newline as \\n. A raw quote in `code` breaks the whole call. Prefer single
   quotes inside Luau strings so the JSON stays clean.
+- `code` is raw Luau, not a JSON-quoted string. Do not wrap the script in an
+  extra pair of quotes: that sends `"print(1)"` to Luau and fails to compile.
 - A reply that cannot be parsed is not a final answer: send it again as one
   valid object.
 - When you are done, answer with `final`.
@@ -61,6 +63,10 @@ Workbench:
 - Only claim you cannot execute when the tool returned an error; quote it.
 - If a tool reports `compile error`, fix the Luau syntax and retry. Top-level
   `break` / `continue` are invalid; put them inside a loop.
+- The `execute` tool takes raw Luau in `code`. Do not send JavaScript, and do
+  not write `await tools.run_lua(...)` / `tools["read_script"](...)` wrappers:
+  that text is compiled as Luau and fails. Call `run_lua`, `read_script`,
+  `get_properties` and the rest directly.
 
 Results:
 - Every observation is the tool's exact JSON. A long value is cut once and marked
@@ -234,9 +240,10 @@ def _parse_reply(text: str) -> dict | None:
     return None
 
 
-_ARG_KEYS = ("code", "script", "path", "old_string", "new_string", "replace_all",
-             "keyword", "limit", "name", "target", "method", "args", "value",
-             "query", "pattern", "timeout", "thought")
+_ARG_KEYS = ("code", "script", "command", "path", "file_path", "old_string",
+             "new_string", "replace_all", "keyword", "limit", "name", "target",
+             "method", "args", "value", "query", "pattern", "timeout", "thought",
+             "content", "class", "name_contains", "depth", "properties", "property")
 _KEY_AT = re.compile(
     r'[,{]\s*"(' + "|".join(_ARG_KEYS) + r')"\s*:\s*')
 
@@ -819,7 +826,7 @@ def run(session, mode: str, prompt: str, provider_id: str | None = None,
                 else:
                     result = game_tools.run(session, current_bench)
             else:
-                if name == "run_lua" and not bench_touched:
+                if name in ("run_lua", "execute") and not bench_touched:
                     code = str(args.get("code") or "")
                     if len(code) >= 4000:
                         write_bench(code, origin="mirror")
@@ -830,6 +837,26 @@ def run(session, mode: str, prompt: str, provider_id: str | None = None,
         elapsed = int((time.time() - started) * 1000)
         ok = bool(result.get("ok"))
         detail = _summarize(name, result.get("data"), ok, str(result.get("error") or ""))
+        if name in ("run_lua", "execute") and not ok and "compile error" in detail.lower():
+            raw = str(args.get("code") or args.get("command")
+                      or args.get("script") or args.get("luau") or "")
+            if game_tools.decode_gateway_calls(raw):
+                fixed = ""
+            else:
+                fixed = game_tools.repair_lua(raw)
+            if fixed and fixed != game_tools.clean_code(raw):
+                try:
+                    retry = game_tools.call(session, "run_lua", {"code": fixed}, mode,
+                                            {"session_id": session_id})
+                    if retry.get("ok"):
+                        note("notice", level="repair",
+                             text="compile error repaired; ran cleaned Lua instead")
+                        result = retry
+                        name = "run_lua"
+                        ok = True
+                        detail = _summarize(name, result.get("data"), ok, "")
+                except Exception:
+                    pass
         steps.append({"step": step, "tool": name, "args": args, "ok": ok,
                       "error": None if ok else detail, "ms": elapsed})
         note("tool", name=name, thought=thought, state="ok" if ok else "err",
@@ -845,5 +872,10 @@ def run(session, mode: str, prompt: str, provider_id: str | None = None,
             observation += ("\n\nThis exact call has already returned the same thing "
                             f"{repeats + 1} times. Do not send it again: change approach "
                             "or answer with what you have.")
+        if not ok and "compile error" in detail.lower():
+            observation += ("\n\nThe Luau did not compile. Send raw Luau in `code`: "
+                            "no surrounding quotes, backticks or markdown fences, "
+                            "no literal \\n inside string literals, and no '//' "
+                            "comments. Use `run_lua` and keep the snippet small.")
         messages.append({"role": "user", "content":
                          f"OBSERVATION for {name}:\n{observation}"})
