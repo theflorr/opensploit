@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import struct
 import sys
 import time
@@ -337,6 +338,117 @@ def _modules(pid: int, handle: int) -> list[tuple[str, int, int]]:
         size = struct.unpack_from("<I", bytes(info), 8)[0]
         found.append((buf.value.lower(), base, size))
     return found
+
+
+PIPE_GUARD_PATTERN = re.compile(
+    rb"\x84\xdb\x0f\x84.{4}\x49\x8b\xce\xe8", re.S)
+PIPE_GUARD_NOPS = b"\x90" * 6
+
+
+def find_pipe_guard(code: bytes) -> int | None:
+    match = PIPE_GUARD_PATTERN.search(code)
+    if not match:
+        return None
+    return match.start() + 2
+
+
+def _read_memory(handle, address: int, size: int) -> bytes | None:
+    buf = ctypes.create_string_buffer(size)
+    got = ctypes.c_size_t()
+    if not k32.ReadProcessMemory(handle, ctypes.c_void_p(address),
+                                 ctypes.cast(buf, ctypes.c_void_p), size,
+                                 ctypes.byref(got)) or got.value != size:
+        return None
+    return buf.raw
+
+
+def _patch_jcc(handle, address: int) -> bool:
+    old = wintypes.DWORD()
+    if not k32.VirtualProtectEx(handle, ctypes.c_void_p(address), 6,
+                                PAGE_EXECUTE_READWRITE, ctypes.byref(old)):
+        return False
+    try:
+        _write(handle, address, PIPE_GUARD_NOPS)
+    finally:
+        restore = wintypes.DWORD()
+        k32.VirtualProtectEx(handle, ctypes.c_void_p(address), 6,
+                             old.value, ctypes.byref(restore))
+    return True
+
+
+def unlock_pipe(pid: int) -> bool:
+    if not IS_WINDOWS:
+        return False
+    try:
+        handle = _open_process(pid)
+    except InjectError as exc:
+        _log(f"pipe unlock pid={pid}: {exc}")
+        return False
+    try:
+        target = None
+        for name, base, _size in _modules(pid, handle):
+            if name == "module.dll" or "rosemary" in name:
+                target = base
+                break
+        if not target:
+            return False
+        base = target
+        try:
+            from .rosemary_profile import PROFILE
+
+            offset = PROFILE.get("pipe_guard_offset")
+        except Exception:
+            offset = None
+        rva = 0
+        if offset:
+            try:
+                rva = int(offset, 0) if isinstance(offset, str) else int(offset)
+            except Exception:
+                rva = 0
+        if rva:
+            raw = _read_memory(handle, base + rva, 6)
+            if raw == PIPE_GUARD_NOPS:
+                return True
+            if raw and raw[:2] == b"\x0f\x84":
+                if _patch_jcc(handle, base + rva):
+                    _log(f"pipe guard unlocked pid={pid} rva={rva:#x}")
+                    return True
+
+        header = _read_memory(handle, base, 0x1000)
+        if not header or header[:2] != b"MZ":
+            return False
+        pe_off = struct.unpack_from("<I", header, 0x3C)[0]
+        if header[pe_off:pe_off + 4] != b"PE\0\0":
+            return False
+        sections = struct.unpack_from("<H", header, pe_off + 6)[0]
+        opt_size = struct.unpack_from("<H", header, pe_off + 20)[0]
+        table = pe_off + 24 + opt_size
+        for index in range(sections):
+            entry = header[table + index * 40: table + (index + 1) * 40]
+            if len(entry) < 40:
+                break
+            vsize, vaddr, rawsize = struct.unpack_from("<III", entry, 8)
+            flags = struct.unpack_from("<I", entry, 36)[0]
+            if not flags & 0x20000000:
+                continue
+            length = min(rawsize or vsize, 0x2000000)
+            code = _read_memory(handle, base + vaddr, length)
+            if not code:
+                continue
+            pos = find_pipe_guard(code)
+            if pos is None:
+                continue
+            if code[pos:pos + 6] == PIPE_GUARD_NOPS:
+                return True
+            if _patch_jcc(handle, base + vaddr + pos):
+                _log(f"pipe guard unlocked pid={pid} addr={base + vaddr + pos:#x}")
+                return True
+        return False
+    except Exception as exc:
+        _log(f"pipe unlock pid={pid} failed: {exc}")
+        return False
+    finally:
+        k32.CloseHandle(handle)
 
 
 def _base_of_module(modules, address: int) -> int:

@@ -6,6 +6,7 @@
   "magic_offset": "0x6c59da",
   "max_payload": 8388608,
   "pipe_prefix": "rosemary-",
+  "pipe_guard_offset": "0x6c7a80",
   "has_pipe_server": true,
   "arch": "x64",
   "image_base": "0x180000000",
@@ -18,5 +19,5 @@
   "roblox_version": "version-43c2aca1168645f1",
   "luau_version": "0.750",
   "ui_version": "0.8",
-  "generated_utc": "2026-12-18T20:15:32Z"
+  "generated_utc": "2026-12-18T20:21:56Z"
 }

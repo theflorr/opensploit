@@ -7,6 +7,7 @@ PROFILE = { 'module_sha256': '0c8b24af7d14d86abb09c40b44022fd0f3f345138fc0c5261d
   'magic_offset': '0x6c59da',
   'max_payload': 8388608,
   'pipe_prefix': 'rosemary-',
+  'pipe_guard_offset': '0x6c7a80',
   'has_pipe_server': True,
   'arch': 'x64',
   'image_base': '0x180000000',
@@ -19,4 +20,4 @@ PROFILE = { 'module_sha256': '0c8b24af7d14d86abb09c40b44022fd0f3f345138fc0c5261d
   'roblox_version': 'version-43c2aca1168645f1',
   'luau_version': '0.750',
   'ui_version': '0.8',
-  'generated_utc': '2026-12-18T20:15:32Z'}
+  'generated_utc': '2026-12-18T20:21:56Z'}

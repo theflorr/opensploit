@@ -93,6 +93,12 @@ class RosemaryClient:
     def connect(self) -> "RosemaryClient":
         if not IS_WINDOWS or k32 is None:
             raise RosemaryError("OpenSploit needs Windows with a running Roblox client.")
+        try:
+            from . import inject
+
+            inject.unlock_pipe(self.pid)
+        except Exception as exc:
+            _detail(f"pipe unlock skipped: {exc}")
         deadline = time.time() + self.timeout
         last = 0
         while True:

@@ -43,6 +43,8 @@ VERSION_PY = SRC / "opensploit" / "__init__.py"
 KNOWN_MAGIC = b"YMSR"
 KNOWN_MMAX = 0x800000
 PIPE_PREFIX = "rosemary-"
+PIPE_GUARD_PATTERN = re.compile(
+    rb"\x84\xdb\x0f\x84.{4}\x49\x8b\xce\xe8", re.S)
 
 
 LOG_FILE = VENDOR_DIR / "update.log"
@@ -455,6 +457,9 @@ def profile_module(path: Path) -> dict:
     def has(name: str) -> bool:
         return any(f.endswith(name) for f in imports)
 
+    guard = PIPE_GUARD_PATTERN.search(code)
+    guard_off = guard.start() + 2 if guard else None
+
     return {
         "module_sha256": sha256(data),
         "module_size": len(data),
@@ -463,6 +468,7 @@ def profile_module(path: Path) -> dict:
         "magic_offset": hex(text.vaddr + magic_off) if magic_found else None,
         "max_payload": max_payload,
         "pipe_prefix": PIPE_PREFIX,
+        "pipe_guard_offset": hex(text.vaddr + guard_off) if guard_off is not None else None,
         "has_pipe_server": has("DisconnectNamedPipe"),
         "arch": "x64" if pe.machine == 0x8664 else hex(pe.machine),
         "image_base": hex(pe.image_base),

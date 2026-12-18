@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from opensploit.core.inject import find_pipe_guard
 from opensploit.core.rosemary import RosemaryClient
 
 k32 = ctypes.windll.kernel32
@@ -69,6 +70,12 @@ def main() -> int:
          str(received[0][1]) if received else "-"),
         ("payload is the script", received and received[0][2] == script.encode(),
          repr(received[0][2]) if received else "-"),
+        ("pipe guard found", find_pipe_guard(
+            b"abc\x84\xdb\x0f\x84\x11\x22\x33\x44\x49\x8b\xce\xe8\x55\x66\x77\x88") == 5,
+         str(find_pipe_guard(
+             b"abc\x84\xdb\x0f\x84\x11\x22\x33\x44\x49\x8b\xce\xe8\x55\x66\x77\x88"))),
+        ("pipe guard absent", find_pipe_guard(b"no guard here") is None,
+         str(find_pipe_guard(b"no guard here"))),
     ]
     bad = 0
     for label, ok, detail in checks:
