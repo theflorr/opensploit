@@ -61,6 +61,50 @@ def main() -> int:
     failures += check("json response requested",
                       hdrs.get("Accept") == "application/json", str(hdrs.get("Accept")))
 
+    failures += check("gofile host accepted",
+                      update_engine.official_host("https://gofile.io/d/4vnIlhNy"))
+    failures += check("gofile id parsed",
+                      update_engine.gofile_file_id("https://gofile.io/d/4vnIlhNy")
+                      == "4vnIlhNy")
+
+    gofile_direct = "https://file-na-phx-1.gofile.io/download/web/abc/Rosemary.zip"
+
+    def fake_gofile(url: str, timeout: int = 300, attempts: int = 3,
+                    headers: dict | None = None, method: str = "GET",
+                    data: bytes | None = None) -> bytes:
+        CALLS.append((url, headers))
+        if url == update_engine.GOFILE_API + "/accounts":
+            return json.dumps({"status": "ok", "data": {"token": "GUESTTOKEN"}}).encode()
+        if url == update_engine.GOFILE_WT_JS:
+            return b""
+        if url.startswith(update_engine.GOFILE_API + "/contents/4vnIlhNy?"):
+            return json.dumps({"status": "ok", "data": {
+                "type": "file", "name": "Rosemary.zip", "canAccess": True,
+                "link": gofile_direct}}).encode()
+        raise AssertionError(f"unexpected request: {url}")
+
+    fake_storage = update_engine.http_get
+    fake_secret = update_engine.extract_wt_secret
+    update_engine.http_get = fake_gofile
+    update_engine.extract_wt_secret = lambda js: "abc123def456"
+    CALLS.clear()
+    resolved = update_engine.resolve_download("https://gofile.io/d/4vnIlhNy")
+    failures += check("gofile link resolves to direct url",
+                      resolved == gofile_direct, resolved)
+    content_headers = CALLS[2][1] or {}
+    failures += check("gofile bearer sent",
+                      content_headers.get("Authorization") == "Bearer GUESTTOKEN")
+    wt_header = content_headers.get("X-Website-Token", "")
+    failures += check("gofile website token sent",
+                      len(wt_header) == 64 and all(c in "0123456789abcdef" for c in wt_header),
+                      wt_header)
+    dl_headers = update_engine.download_headers()
+    failures += check("gofile download cookie retained",
+                      dl_headers.get("Cookie") == "accountToken=GUESTTOKEN",
+                      str(dl_headers))
+    update_engine.http_get = fake_storage
+    update_engine.extract_wt_secret = fake_secret
+
     temp = Path(tempfile.mkdtemp(prefix="osp-channel-"))
     version_file = temp / "__init__.py"
     version_file.write_text('__version__ = "0.3.0"\nAPP_NAME = "OpenSploit"\n',

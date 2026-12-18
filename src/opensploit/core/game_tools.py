@@ -946,6 +946,7 @@ def _run_gateway_calls(session, calls: list[dict], mode: str,
                        context: dict | None, depth: int = 0) -> dict:
     if depth > 4:
         return {"ok": False, "error": "gateway tool wrapper nested too deeply"}
+    dispatch = (context or {}).get("dispatch")
     results = []
     for entry in calls:
         name = str(entry.get("tool") or "")
@@ -960,6 +961,11 @@ def _run_gateway_calls(session, calls: list[dict], mode: str,
                     return result
                 continue
         result = call(session, name, args, mode, context)
+        if not result.get("ok") and str(result.get("error") or "").startswith(
+                "unknown tool") and callable(dispatch):
+            handled = dispatch(name, args)
+            if handled is not None:
+                result = handled
         results.append(result)
         if not result.get("ok"):
             return {"ok": False, "error": result.get("error") or f"{name} failed",

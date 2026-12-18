@@ -28,9 +28,12 @@ sys.path.insert(0, str(SRC))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
 
-OFFICIAL_HOSTS = ("pixeldrain.com", "storage.to")
+OFFICIAL_HOSTS = ("pixeldrain.com", "storage.to", "gofile.io")
 SITE = "https://rosemary.wtf"
 ENDPOINT = SITE + "/endpoint.json"
+GOFILE_API = "https://api.gofile.io"
+GOFILE_WT_JS = "https://gofile.io/js/wt.obf.js"
+GOFILE_LANG = "en-US"
 
 VENDOR_DIR = ROOT / "re" / "vendors" / "rosemary_auto"
 PROFILE_PY = SRC / "opensploit" / "core" / "rosemary_profile.py"
@@ -77,14 +80,22 @@ class FetchError(RuntimeError):
     pass
 
 
+_DOWNLOAD_HEADERS: dict = {}
+
+
+def download_headers() -> dict:
+    return dict(_DOWNLOAD_HEADERS)
+
+
 def http_get(url: str, timeout: int = 300, attempts: int = 3,
-             headers: dict | None = None) -> bytes:
+             headers: dict | None = None, method: str = "GET",
+             data: bytes | None = None) -> bytes:
     last: Exception | None = None
     merged = {"User-Agent": UA}
     merged.update(headers or {})
     for i in range(attempts):
         try:
-            req = urllib.request.Request(url, headers=merged)
+            req = urllib.request.Request(url, data=data, headers=merged, method=method)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read()
         except Exception as exc:
@@ -128,7 +139,8 @@ def download_link() -> str:
     for href in re.findall(r'href="([^"]+)"', html, re.I):
         low = href.lower()
         if any(k in low for k in ("pixeldrain.com/u/", ".zip", ".exe", ".7z",
-                                  "github.com/", "dropbox.com/", "mega.nz/")):
+                                  "gofile.io/d/", "github.com/", "dropbox.com/",
+                                  "mega.nz/")):
             return href
     raise SystemExit("No Rosemary download was available. Try again later.")
 
@@ -193,7 +205,171 @@ def urlparse_host(url: str) -> str:
     return urllib.parse.urlparse(url).hostname or "?"
 
 
+def gofile_file_id(link: str) -> str | None:
+    parts = urllib.parse.urlparse(link)
+    host = (parts.hostname or "").lower()
+    if host != "gofile.io" and not host.endswith(".gofile.io"):
+        return None
+    segments = [seg for seg in parts.path.split("/") if seg]
+    code = ""
+    if len(segments) >= 2 and segments[0] == "d":
+        code = segments[1]
+    elif segments and re.fullmatch(r"[A-Za-z0-9_-]{6,40}", segments[0]):
+        code = segments[0]
+    if not code:
+        query = urllib.parse.parse_qs(parts.query)
+        code = (query.get("c") or [""])[0]
+    return code if re.fullmatch(r"[A-Za-z0-9_-]{6,40}", code) else None
+
+
+_OBF_B64 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/="
+
+
+def _obf_unescape(lit: str) -> str:
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), lit)
+
+
+def _obf_b64(text: str) -> str:
+    out = bytearray()
+    bc = 0
+    bs = 0
+    for ch in text:
+        idx = _OBF_B64.find(ch)
+        if idx < 0:
+            continue
+        if bc % 4:
+            bs = bs * 64 + idx
+        else:
+            bs = idx
+        old = bc
+        bc += 1
+        if old % 4:
+            out.append((bs >> (-2 * bc & 6)) & 0xFF)
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        return out.decode("latin-1")
+
+
+def _obf_rc4(data: str, key: str) -> str:
+    s = list(range(256))
+    j = 0
+    klen = len(key)
+    for i in range(256):
+        j = (j + s[i] + ord(key[i % klen])) % 256
+        s[i], s[j] = s[j], s[i]
+    i = j = 0
+    out = []
+    for ch in data:
+        i = (i + 1) % 256
+        j = (j + s[i]) % 256
+        s[i], s[j] = s[j], s[i]
+        out.append(chr(ord(ch) ^ s[(s[i] + s[j]) % 256]))
+    return "".join(out)
+
+
+def extract_wt_secret(js: str) -> str:
+    """Recover the rotating signing secret from gofile's wt.obf.js."""
+    match = re.search(r"=\[(.*?)\];", js, re.S)
+    if not match:
+        return ""
+    items = [_obf_unescape(x) for x in re.findall(
+        r"'((?:\\x[0-9a-fA-F]{2})*)'", match.group(1))]
+    keys = {_obf_unescape(x) for x in re.findall(
+        r"'((?:\\x[0-9a-fA-F]{2}){2,8})'", js)}
+    keys = [k for k in keys if 2 <= len(k) <= 8]
+    decoded = [_obf_b64(item) for item in items]
+    found: list[str] = []
+    for data in decoded:
+        for key in keys:
+            candidate = _obf_rc4(data, key)
+            if re.fullmatch(r"[0-9a-f]{12,64}", candidate) and len(candidate) % 2 == 0:
+                if candidate not in found:
+                    found.append(candidate)
+    if not found:
+        return ""
+    found.sort(key=lambda s: (len(s) != 14, -len(s)))
+    return found[0]
+
+
+def gofile_website_token(token: str, secret: str) -> str:
+    bucket = int(time.time() // 14400)
+    message = f"{UA}::{GOFILE_LANG}::{token}::{bucket}::{secret}"
+    return hashlib.sha256(message.encode("utf-8")).hexdigest()
+
+
+def pick_gofile_package(node: dict) -> dict:
+    if node.get("type") == "file":
+        return node
+    children = node.get("children") or {}
+    if isinstance(children, dict):
+        children = list(children.values())
+    files = [c for c in children if isinstance(c, dict) and c.get("type") == "file"]
+    for entry in files:
+        if entry.get("link") and "rosemary" in str(entry.get("name", "")).lower():
+            return entry
+    for entry in files:
+        name = str(entry.get("name", "")).lower()
+        if entry.get("link") and name.endswith((".zip", ".exe", ".7z")):
+            return entry
+    raise FetchError("gofile link does not contain a Rosemary package")
+
+
+def resolve_gofile(link: str) -> str:
+    code = gofile_file_id(link)
+    if not code:
+        raise FetchError(f"not a gofile content link: {link}")
+    base_headers = {"Origin": "https://gofile.io", "Referer": "https://gofile.io/"}
+    try:
+        raw = http_get(GOFILE_API + "/accounts", timeout=30, method="POST",
+                       headers=base_headers)
+        token = (json.loads(raw).get("data") or {}).get("token")
+    except (FetchError, ValueError) as exc:
+        raise FetchError("gofile guest session failed; retry the update") from exc
+    if not token:
+        raise FetchError("gofile did not issue a guest token")
+    secret = extract_wt_secret(http_get(GOFILE_WT_JS, timeout=30).decode("utf-8", "replace"))
+    if not secret:
+        raise FetchError("gofile website token generator could not be read")
+    query = urllib.parse.urlencode({
+        "page": "1",
+        "pageSize": "1000",
+        "sortField": "name",
+        "sortDirection": "1",
+    })
+    api_headers = dict(base_headers)
+    api_headers.update({
+        "Authorization": f"Bearer {token}",
+        "X-Website-Token": gofile_website_token(token, secret),
+        "X-BL": GOFILE_LANG,
+    })
+    try:
+        payload = json.loads(http_get(
+            f"{GOFILE_API}/contents/{urllib.parse.quote(code)}?{query}",
+            timeout=45, headers=api_headers))
+    except (FetchError, ValueError) as exc:
+        raise FetchError("gofile content lookup failed; retry the update") from exc
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        status = payload.get("status") if isinstance(payload, dict) else "bad response"
+        raise FetchError(f"gofile content lookup rejected ({status})")
+    data = payload.get("data") or {}
+    if not data.get("canAccess"):
+        raise FetchError("gofile link is not accessible")
+    entry = pick_gofile_package(data)
+    url = entry.get("link")
+    if not url:
+        raise FetchError("gofile did not return a download link")
+    _DOWNLOAD_HEADERS.clear()
+    _DOWNLOAD_HEADERS.update({
+        "Cookie": f"accountToken={token}",
+        "Referer": "https://gofile.io/",
+    })
+    detail(f"gofile link accepted: {link} -> {urlparse_host(url)}")
+    return url
+
+
 def resolve_download(link: str) -> str:
+    _DOWNLOAD_HEADERS.clear()
     m = re.search(r"pixeldrain\.com/u/([\w-]+)", link)
     if m:
         return f"https://pixeldrain.com/api/file/{m.group(1)}"
@@ -201,6 +377,8 @@ def resolve_download(link: str) -> str:
         return link
     if storage_file_id(link):
         return resolve_storage(link)
+    if gofile_file_id(link):
+        return resolve_gofile(link)
     return link
 
 
@@ -240,7 +418,7 @@ def fetch_package(work: Path, explicit: str | None) -> tuple[Path, bytes, str]:
         raise SystemExit(3)
     direct = resolve_download(link)
     detail(f"download link: {link} -> {direct}")
-    blob = http_get(direct)
+    blob = http_get(direct, headers=download_headers() or None)
     path, data = extract_package(blob, work, "rosemary.wtf")
     return path, data, "rosemary.wtf"
 

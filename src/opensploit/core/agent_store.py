@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -12,26 +14,66 @@ MAX_MESSAGES = 400
 MODES = ("scripter", "exploit")
 MAX_SESSIONS = 60
 
+_LOCK = threading.RLock()
+_LAST: dict = {"active": None, "sessions": {}}
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
+
 
 def _path() -> Path:
     return config.data_dir() / NAME
 
 
-def _load() -> dict:
-    try:
-        data = json.loads(_path().read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
-            return data
-    except Exception:
-        pass
+def _empty() -> dict:
     return {"active": None, "sessions": {}}
 
 
-def _save(data: dict) -> None:
+@_locked
+def _load() -> dict:
+    global _LAST
     path = _path()
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    if not path.exists():
+        _LAST = _empty()
+        return {"active": None, "sessions": {}}
+    for attempt in range(6):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
+                _LAST = data
+                return data
+        except Exception:
+            pass
+        time.sleep(0.03 * (attempt + 1))
+    # A concurrent replace or a transient lock must never wipe the transcript.
+    return _LAST
+
+
+@_locked
+def _save(data: dict) -> None:
+    global _LAST
+    path = _path()
+    tmp = path.with_name(f"{NAME}.{os.getpid()}.{threading.get_ident()}.tmp")
+    payload = json.dumps(data, indent=2)
+    for attempt in range(6):
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+            break
+        except OSError:
+            time.sleep(0.05 * (attempt + 1))
+    else:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    _LAST = data
     config.restrict(path)
 
 
@@ -82,6 +124,7 @@ def _workbenches(session: dict) -> dict:
     return out
 
 
+@_locked
 def save_workbench(sid: str, mode: str, code: str,
                    name: str | None = None) -> dict:
     data = _load()
@@ -97,6 +140,7 @@ def save_workbench(sid: str, mode: str, code: str,
             "name": benches[mode]["name"]}
 
 
+@_locked
 def list_sessions() -> dict:
     data = _load()
     rows = []
@@ -116,6 +160,7 @@ def list_sessions() -> dict:
     return {"active": data.get("active"), "sessions": rows[:MAX_SESSIONS]}
 
 
+@_locked
 def new_session(mode: str = "scripter", title: str | None = None) -> dict:
     data = _load()
     sid = f"chat-{int(time.time() * 1000):x}-{os.urandom(2).hex()}"
@@ -133,6 +178,7 @@ def new_session(mode: str = "scripter", title: str | None = None) -> dict:
     return get_session(sid)
 
 
+@_locked
 def get_session(sid: str | None = None) -> dict:
     data = _load()
     sid = sid or data.get("active")
@@ -147,6 +193,7 @@ def get_session(sid: str | None = None) -> dict:
             "counts": {mode: _count(threads[mode]) for mode in MODES}}
 
 
+@_locked
 def activate(sid: str) -> dict:
     data = _load()
     if sid not in data["sessions"]:
@@ -156,6 +203,7 @@ def activate(sid: str) -> dict:
     return get_session(sid)
 
 
+@_locked
 def ensure(mode: str = "scripter") -> str:
     data = _load()
     active = data.get("active")
@@ -164,6 +212,7 @@ def ensure(mode: str = "scripter") -> str:
     return new_session(mode)["id"]
 
 
+@_locked
 def append(sid: str, entry: dict, mode: str = "scripter") -> None:
     data = _load()
     session = data["sessions"].get(sid)
@@ -182,6 +231,7 @@ def append(sid: str, entry: dict, mode: str = "scripter") -> None:
     _save(data)
 
 
+@_locked
 def clear(sid: str) -> dict:
     data = _load()
     session = data["sessions"].get(sid)
@@ -193,6 +243,7 @@ def clear(sid: str) -> dict:
     return get_session(sid)
 
 
+@_locked
 def undo(sid: str, mode: str = "scripter", steps: int = 1,
          keep: int | None = None) -> dict:
     """Drop trailing messages from one transcript.
@@ -238,6 +289,7 @@ def undo(sid: str, mode: str = "scripter", steps: int = 1,
     return result
 
 
+@_locked
 def delete(sid: str) -> dict:
     data = _load()
     data["sessions"].pop(sid, None)
@@ -249,11 +301,13 @@ def delete(sid: str) -> dict:
     return list_sessions()
 
 
+@_locked
 def reset() -> dict:
     _save({"active": None, "sessions": {}})
     return {"sessions": 0}
 
 
+@_locked
 def prune_empty() -> dict:
     data = _load()
     removed = 0
